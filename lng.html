@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Verdens LNG-handel</title>
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<link rel="icon" href="apple-touch-icon.png" type="image/png" />
+<link rel="stylesheet" href="css/common.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/d3-sankey@0.12.3/dist/d3-sankey.min.js"></script>
+<style>
+  .sankey-wrap { position: relative; width: 100%; }
+  .sankey-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .sankey-wrap .lnk { fill: none; stroke-opacity: .42; transition: stroke-opacity .12s; }
+  .sankey-wrap .lnk.est { stroke-dasharray: 3 2; }
+  .sankey-wrap.hl .lnk { stroke-opacity: .08; }
+  .sankey-wrap.hl .lnk.on { stroke-opacity: .75; }
+  .sankey-wrap .nd rect { cursor: pointer; }
+  .sankey-wrap text { font-size: 11px; fill: var(--text); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+  .sankey-wrap text .v { fill: var(--muted); }
+  .sankey-wrap .side { font-size: 10.5px; fill: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  .tip { position: absolute; pointer-events: none; z-index: 20; background: rgba(22,27,34,.97); border: 1px solid var(--border);
+         border-radius: 6px; padding: .45rem .6rem; font-size: .76rem; color: var(--text); display: none; max-width: 260px; }
+  .tip b { color: var(--text-strong); font-size: .86rem; font-variant-numeric: tabular-nums; }
+  .tip .m { color: var(--muted); }
+  .monthnav { display: inline-flex; align-items: center; gap: .25rem; }
+  .monthnav button { font: inherit; font-size: .84rem; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+                     border-radius: 6px; padding: .3rem .55rem; cursor: pointer; }
+  .monthnav button:disabled { opacity: .35; cursor: default; }
+  .keyrow { display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .74rem; color: var(--muted); margin-top: .5rem; }
+  .keyrow i { display: inline-block; width: 18px; height: 0; border-top: 6px solid rgba(139,148,158,.6); vertical-align: middle; margin-right: .3rem; }
+  .keyrow i.est { border-top-style: dashed; }
+  .warn { font-size: .76rem; color: #d29922; margin: -.25rem 0 .6rem; }
+</style>
+</head>
+<body>
+<nav class="nav">
+  <a href="gasforbruk.html">Gassforbruk</a>
+  <a href="gassimport.html">Gassimport</a>
+  <a href="lng.html" class="cur">LNG-handel</a>
+  <a href="elektrisitet.html">Kraftproduksjon</a>
+</nav>
+<header>
+  <h1>Verdens LNG-handel</h1>
+  <p class="subtitle">Månedlig handel med flytende naturgass fra produsentland til kjøperland, bygget fra tollstatistikk i UN Comtrade. Data kommer med 2–6 måneders forsinkelse, og de siste månedene fylles gradvis inn.</p>
+</header>
+
+<div class="toolbar">
+  <div class="ctl">Måned
+    <span class="monthnav"><button id="prevM" aria-label="Forrige måned">‹</button><select id="monthSel"></select><button id="nextM" aria-label="Neste måned">›</button></span>
+  </div>
+  <div class="ctl">Periode
+    <div class="seg" id="spanSeg"><button data-v="1" class="active">1 mnd</button><button data-v="3">3 mnd</button><button data-v="12">12 mnd</button></div>
+  </div>
+  <div class="ctl">Enhet
+    <div class="seg" id="unitSeg"><button data-v="mt" class="active">Mt</button><button data-v="bcm">mrd. m³</button></div>
+  </div>
+  <div class="ctl">Land
+    <div class="seg" id="topSeg"><button data-v="10">Topp 10</button><button data-v="16" class="active">Topp 16</button><button data-v="30">Alle</button></div>
+  </div>
+</div>
+
+<div id="app"><div class="loading"><div class="spinner"></div>Laster data …</div></div>
+
+<template id="tpl">
+  <div class="kpis" id="kpis"></div>
+
+  <div class="card">
+    <div class="card-head"><h2 id="sankeyTitle">Fra produsent til kjøper</h2></div>
+    <p class="card-desc" id="sankeyDesc"></p>
+    <div class="warn" id="sankeyWarn"></div>
+    <div class="sankey-wrap" id="sankey"></div>
+    <div class="keyrow"><span><i></i>Rapportert av importlandet</span><span><i class="est"></i>Speilet fra eksportlandet eller anslått fra årstall</span></div>
+    <button class="tbl-toggle" data-t="tblFlows">Vis tabell</button>
+    <button class="tbl-toggle" id="csvBtn">Last ned CSV</button>
+    <div class="tbl-wrap" id="tblFlows"></div>
+  </div>
+
+  <div class="section-gap"></div>
+  <div class="card">
+    <div class="card-head"><h2>Eksport per måned etter produsentland</h2></div>
+    <p class="card-desc">Sum av alle registrerte strømmer per måned. Klikk på en søyle for å vise måneden over. Blek søyle betyr at dekningen er lav: mange importland har ennå ikke rapportert.</p>
+    <div class="chart-wrapper"><canvas id="cMonthly"></canvas></div>
+    <div class="legend" id="lgMonthly"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Import per måned etter kjøperland</h2></div>
+    <p class="card-desc">Samme strømmer, fordelt på mottaker.</p>
+    <div class="chart-wrapper short"><canvas id="cImports"></canvas></div>
+    <div class="legend" id="lgImports"></div>
+  </div>
+</template>
+
+<footer>
+  <div id="stamp"></div>
+  <h3>Kilde</h3>
+  <ul>
+    <li><a href="https://comtradeplus.un.org" target="_blank" rel="noopener">UN Comtrade</a>, varenummer HS 271111 (naturgass, flytende), månedlig nettovekt. Oppdateres automatisk hver uke.</li>
+  </ul>
+  <h3>Metode</h3>
+  <ul>
+    <li><b>Importlandenes tall er grunnlaget.</b> De fleste store eksportørene (Qatar, Russland, Algerie m.fl.) rapporterer ikke månedlig, og Australia og Oman holder mottakerland hemmelig. Strømmene bygges derfor fra hva hvert kjøperland oppgir å ha importert, fordelt på opprinnelsesland.</li>
+    <li><b>Hull fylles i to trinn</b> (vist stiplet): For kjøperland som ikke har rapportert en måned, brukes det eksportland som rapporterer (USA, Malaysia, Indonesia, Peru m.fl.) oppgir å ha sendt dit. Kjøperland som bare rapporterer årstall (blant annet Kina fra 2025), får årstallet per opprinnelsesland delt på 12, men bare for år der årstallet finnes. Det fremskrives ingenting.</li>
+    <li><b>Kjente hull:</b> Taiwan rapporterer ikke til Comtrade og fanges bare opp via eksportland som rapporterer. Kina mangler for måneder uten årstall. Laster fra Qatar og Australia til land som ikke rapporterer, mangler helt. Totalen ligger derfor under bransjetall (GIIGNL/IGU, rundt 430 Mt i 2025).</li>
+    <li><b>Rensing:</b> Bare land med flytende-gass-anlegg regnes som produsenter. Annen opprinnelse er re-eksport fra importterminaler (f.eks. Belgia, Spania, Singapore) og vises som «Re-eksport», mens hemmeligholdt opprinnelse vises som «Ukjent opprinnelse». Land uten kyst er holdt utenfor, og kjente tilfeller av rørgass ført som LNG er fjernet (Israel→Egypt/Jordan, Mozambique→Sør-Afrika, Algerie→Tunisia, USA→Mexico).</li>
+    <li>Omregning: 1 Mt LNG ≈ 1,36 mrd. m³ naturgass (Energy Institute).</li>
+  </ul>
+</footer>
+
+<script src="js/common.js"></script>
+<script>
+'use strict';
+const BCM_PER_MT = 1.36;
+const NAMES = {
+  QAT: 'Qatar', AUS: 'Australia', USA: 'USA', RUS: 'Russland', MYS: 'Malaysia', NGA: 'Nigeria', IDN: 'Indonesia',
+  DZA: 'Algerie', OMN: 'Oman', PNG: 'Papua Ny-Guinea', TTO: 'Trinidad og Tobago', BRN: 'Brunei', ARE: 'De forente arabiske emirater',
+  NOR: 'Norge', EGY: 'Egypt', AGO: 'Angola', PER: 'Peru', CMR: 'Kamerun', GNQ: 'Ekvatorial-Guinea', MOZ: 'Mosambik', CAN: 'Canada',
+  MEX: 'Mexico', SEN: 'Senegal', MRT: 'Mauritania', COG: 'Kongo-Brazzaville', ARG: 'Argentina', GAB: 'Gabon', LBY: 'Libya', YEM: 'Jemen',
+  REX: 'Re-eksport', UNK: 'Ukjent opprinnelse',
+  JPN: 'Japan', CHN: 'Kina', KOR: 'Sør-Korea', TWN: 'Taiwan', IND: 'India', THA: 'Thailand', PAK: 'Pakistan', BGD: 'Bangladesh',
+  SGP: 'Singapore', PHL: 'Filippinene', VNM: 'Vietnam', HKG: 'Hongkong', KWT: 'Kuwait', JOR: 'Jordan', ISR: 'Israel', BHR: 'Bahrain',
+  FRA: 'Frankrike', ESP: 'Spania', GBR: 'Storbritannia', ITA: 'Italia', NLD: 'Nederland', BEL: 'Belgia', DEU: 'Tyskland', POL: 'Polen',
+  PRT: 'Portugal', GRC: 'Hellas', TUR: 'Tyrkia', LTU: 'Litauen', FIN: 'Finland', HRV: 'Kroatia', SWE: 'Sverige', EST: 'Estland',
+  LVA: 'Latvia', MLT: 'Malta', CYP: 'Kypros', IRL: 'Irland', DNK: 'Danmark', GIB: 'Gibraltar', ALB: 'Albania', BGR: 'Bulgaria', ROU: 'Romania',
+  BRA: 'Brasil', CHL: 'Chile', COL: 'Colombia', DOM: 'Den dominikanske republikk', JAM: 'Jamaica', PAN: 'Panama', PRI: 'Puerto Rico',
+  SLV: 'El Salvador', NIC: 'Nicaragua', BHS: 'Bahamas', URY: 'Uruguay', ZAF: 'Sør-Afrika', GHA: 'Ghana', MAR: 'Marokko', CIV: 'Elfenbenskysten',
+  SAU: 'Saudi-Arabia', IRQ: 'Irak', LKA: 'Sri Lanka', NZL: 'New Zealand', KAZ: 'Kasakhstan', UKR: 'Ukraina', AZE: 'Aserbajdsjan',
+};
+// Fixed colors per producer (identity, not rank). Others share gray.
+const EXP_COLOR = {
+  USA: PAL.blue, QAT: PAL.orange, AUS: PAL.aqua, RUS: PAL.yellow, MYS: PAL.magenta, NGA: PAL.green, IDN: PAL.violet,
+};
+const OTHER_COLOR = PAL.gray;
+const OTHER = '__OTHER';
+
+let D, names, months, state = { m: null, span: 1, unit: 'mt', top: 16 };
+const nm = (k) => k === OTHER ? 'Andre' : (NAMES[k] || names[k] || k);
+const expColor = (k) => EXP_COLOR[k] || (k === 'REX' || k === 'UNK' ? PAL.grayDark : OTHER_COLOR);
+const conv = (kt) => state.unit === 'mt' ? kt / 1000 : kt / 1000 * BCM_PER_MT;
+const unitLbl = () => state.unit === 'mt' ? 'Mt' : 'mrd. m³';
+const dec = (v) => v >= 10 ? 1 : v >= 1 ? 2 : 3;
+
+loadPage('data/lng/trade.json', (data) => {
+  D = data; names = data.names_en || {}; months = data.months;
+  mountTemplate();
+  state.m = defaultMonth();
+  const sel = document.getElementById('monthSel');
+  sel.innerHTML = months.map(m => `<option value="${m}">${ymLong(m)}</option>`).join('');
+  sel.addEventListener('change', () => { state.m = sel.value; render(); });
+  document.getElementById('prevM').addEventListener('click', () => step(-1));
+  document.getElementById('nextM').addEventListener('click', () => step(1));
+  seg('spanSeg', v => { state.span = +v; render(); });
+  seg('unitSeg', v => { state.unit = v; render(); renderMonthly(); });
+  seg('topSeg', v => { state.top = +v; render(); });
+  document.getElementById('csvBtn').addEventListener('click', csv);
+  tableToggle();
+  document.getElementById('stamp').textContent = `Sist oppdatert ${new Date(D.updatedAt).toLocaleDateString('nb-NO')}. Nyeste måned med data: ${ymLong(months[months.length - 1])}.`;
+  let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(render, 150); });
+  render(); renderMonthly();
+});
+
+const monthTotal = (m) => sum((D.flows[m] || []).map(f => f[2]));
+// Coverage: month total vs the median of the 12 months before it
+function coverage(m) {
+  const i = months.indexOf(m);
+  const prev = months.slice(Math.max(0, i - 12), i).map(monthTotal).sort((a, b) => a - b);
+  if (prev.length < 6) return 1;
+  return monthTotal(m) / prev[Math.floor(prev.length / 2)];
+}
+function defaultMonth() {
+  for (let i = months.length - 1; i >= 0; i--) if (coverage(months[i]) >= 0.85) return months[i];
+  return months[months.length - 1];
+}
+function step(d) {
+  const i = months.indexOf(state.m) + d;
+  if (i >= 0 && i < months.length) { state.m = months[i]; render(); }
+}
+
+function periodFlows() {
+  const i = months.indexOf(state.m);
+  const ms = months.slice(Math.max(0, i - state.span + 1), i + 1);
+  const agg = new Map();
+  ms.forEach(m => (D.flows[m] || []).forEach(([e, im, kt, f]) => {
+    const k = e + '|' + im; const o = agg.get(k) || { e, i: im, kt: 0, est: 0 };
+    o.kt += kt; if (f) o.est += kt; agg.set(k, o);
+  }));
+  return { ms, flows: [...agg.values()] };
+}
+
+function topKeys(flows, side, n) {
+  const t = new Map();
+  flows.forEach(f => t.set(f[side], (t.get(f[side]) || 0) + f.kt));
+  const sorted = [...t.entries()].sort((a, b) => b[1] - a[1]);
+  const named = sorted.filter(([k]) => !(side === 'e' && (k === 'REX' || k === 'UNK')));
+  const keep = new Set(named.slice(0, n).map(x => x[0]));
+  if (side === 'e') { keep.add('REX'); keep.add('UNK'); }
+  return { keep, totals: t };
+}
+
+function render() {
+  document.getElementById('monthSel').value = state.m;
+  const i = months.indexOf(state.m);
+  document.getElementById('prevM').disabled = i <= 0;
+  document.getElementById('nextM').disabled = i >= months.length - 1;
+  const { ms, flows } = periodFlows();
+  const narrow = document.getElementById('sankey').clientWidth < 600;
+  const n = narrow ? Math.min(state.top, 10) : state.top;
+  const E = topKeys(flows, 'e', n), I = topKeys(flows, 'i', n);
+
+  // Fold small countries into "Andre"
+  const agg = new Map();
+  flows.forEach(f => {
+    const e = E.keep.has(f.e) ? f.e : OTHER, im = I.keep.has(f.i) ? f.i : OTHER;
+    const k = e + '|' + im; const o = agg.get(k) || { e, i: im, kt: 0, est: 0 };
+    o.kt += f.kt; o.est += f.est; agg.set(k, o);
+  });
+  const links = [...agg.values()].filter(l => l.kt > 0);
+  const total = sum(flows.map(f => f.kt)), estKt = sum(flows.map(f => f.est));
+
+  const per = ms.length > 1 ? `${ymLong(ms[0])}–${ymLong(ms[ms.length - 1])}` : ymLong(ms[0]);
+  document.getElementById('sankeyTitle').textContent = `Fra produsent til kjøper, ${per}`;
+  document.getElementById('sankeyDesc').textContent = `Bredden på hver strøm er volumet i ${unitLbl()}. Pek på en strøm eller et land for detaljer. Land utenom de ${n} største på hver side er slått sammen til «Andre».`;
+  const cov = Math.min(...ms.map(coverage));
+  document.getElementById('sankeyWarn').textContent = cov < 0.85
+    ? `Merk: ${per} er foreløpig. Registrert volum er ${fmt(cov * 100, 0)} % av normalt nivå fordi flere importland ennå ikke har rapportert.` : '';
+
+  kpis(total, estKt, E.totals, I.totals, ms);
+  drawSankey(links, E.totals, I.totals);
+  table(flows, total);
+}
+
+function kpis(total, estKt, ET, IT, ms) {
+  const top = (T, ex) => [...T.entries()].filter(([k]) => !ex.includes(k)).sort((a, b) => b[1] - a[1])[0] || ['', 0];
+  const [ek, ev] = top(ET, ['REX', 'UNK']), [ik, iv] = top(IT, []);
+  // Same period one year earlier
+  const prevMs = ms.map(m => `${+m.slice(0, 4) - 1}${m.slice(4)}`);
+  const prevTot = prevMs.every(m => D.flows[m]) ? sum(prevMs.map(monthTotal)) : null;
+  const yoy = prevTot ? (total / prevTot - 1) * 100 : null;
+  const v = conv(total);
+  document.getElementById('kpis').innerHTML = `
+    <div class="kpi"><div class="lbl">Registrert LNG-handel</div><div class="val">${fmt(v, dec(v))}<small>${unitLbl()}</small></div>
+      <div class="sub">${yoy == null ? '&nbsp;' : `<span class="delta ${yoy < 0 ? 'neg' : 'pos'}">${fmtPct(yoy)}</span> mot året før`}</div></div>
+    <div class="kpi"><div class="lbl">Største produsent</div><div class="val" style="font-size:1.2rem">${nm(ek)}</div>
+      <div class="sub"><b>${fmt(ev / total * 100, 0)} %</b> av volumet</div></div>
+    <div class="kpi"><div class="lbl">Største kjøper</div><div class="val" style="font-size:1.2rem">${nm(ik)}</div>
+      <div class="sub"><b>${fmt(iv / total * 100, 0)} %</b> av volumet</div></div>
+    <div class="kpi"><div class="lbl">Anslått / speilet</div><div class="val">${fmt(estKt / total * 100, 0)}<small>%</small></div>
+      <div class="sub">ikke rapportert av importlandet</div></div>`;
+}
+
+function drawSankey(links, ET, IT) {
+  const wrap = document.getElementById('sankey');
+  wrap.innerHTML = '';
+  const W = wrap.clientWidth, narrow = W < 600;
+  const nodesL = [...new Set(links.map(l => l.e))], nodesR = [...new Set(links.map(l => l.i))];
+  const H = Math.max(360, Math.max(nodesL.length, nodesR.length) * (narrow ? 26 : 30) + 40);
+  const labW = narrow ? 96 : 170;
+  const nodes = [...nodesL.map(k => ({ id: 'e:' + k, k, side: 'e' })), ...nodesR.map(k => ({ id: 'i:' + k, k, side: 'i' }))];
+  const order = (side) => (a, b) => {
+    const rank = (k) => k === OTHER ? 2 : (k === 'REX' || k === 'UNK') ? 1 : 0;
+    return rank(a.k) - rank(b.k) || b.value - a.value;
+  };
+  const sk = d3.sankey().nodeId(d => d.id).nodeWidth(10).nodePadding(narrow ? 6 : 8)
+    .nodeAlign(d3.sankeyJustify)
+    .nodeSort((a, b) => a.side !== b.side ? 0 : order(a.side)(a, b))
+    .extent([[labW, 22], [W - labW, H - 4]]);
+  const g = sk({ nodes: nodes.map(d => ({ ...d })), links: links.map(l => ({ source: 'e:' + l.e, target: 'i:' + l.i, value: l.kt, est: l.est, e: l.e, i: l.i })) });
+
+  const svg = d3.select(wrap).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img')
+    .attr('aria-label', 'Sankey-diagram over LNG-handel fra produsentland til kjøperland');
+  svg.append('text').attr('class', 'side').attr('x', labW).attr('y', 10).text('Produsent');
+  svg.append('text').attr('class', 'side').attr('x', W - labW).attr('y', 10).attr('text-anchor', 'end').text('Kjøper');
+
+  const tip = document.createElement('div'); tip.className = 'tip'; wrap.appendChild(tip);
+  const showTip = (ev, html) => {
+    tip.innerHTML = html; tip.style.display = 'block';
+    const r = wrap.getBoundingClientRect(); let x = ev.clientX - r.left + 12, y = ev.clientY - r.top + 12;
+    if (x + 260 > W) x = ev.clientX - r.left - 12 - tip.offsetWidth;
+    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  };
+  const hideTip = () => { tip.style.display = 'none'; wrap.classList.remove('hl'); svg.selectAll('.lnk').classed('on', false); };
+  const val = (kt) => { const v = conv(kt); return `${fmt(v, dec(v))} ${unitLbl()}`; };
+  const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  svg.append('g').selectAll('path').data(g.links).join('path')
+    .attr('class', d => 'lnk' + (d.est / d.value > 0.5 ? ' est' : ''))
+    .attr('d', d3.sankeyLinkHorizontal())
+    .attr('stroke', d => expColor(d.e))
+    .attr('stroke-width', d => Math.max(1, d.width))
+    .on('pointermove', (ev, d) => {
+      wrap.classList.add('hl'); svg.selectAll('.lnk').classed('on', x => x === d);
+      const share = d.est / d.value;
+      showTip(ev, `<b>${val(d.value)}</b><br>${esc(nm(d.e))} → ${esc(nm(d.i))}` +
+        (share > 0.01 ? `<br><span class="m">${fmt(share * 100, 0)} % speilet/anslått</span>` : ''));
+    })
+    .on('pointerleave', hideTip);
+
+  const nd = svg.append('g').selectAll('g').data(g.nodes).join('g').attr('class', 'nd');
+  nd.append('rect').attr('x', d => d.x0).attr('y', d => d.y0).attr('width', d => d.x1 - d.x0)
+    .attr('height', d => Math.max(1, d.y1 - d.y0)).attr('rx', 2)
+    .attr('fill', d => d.side === 'e' ? expColor(d.k) : PAL.grayLight)
+    .on('pointermove', (ev, d) => {
+      wrap.classList.add('hl');
+      svg.selectAll('.lnk').classed('on', l => (d.side === 'e' ? l.source : l.target) === d);
+      const ls = (d.side === 'e' ? d.sourceLinks : d.targetLinks).slice().sort((a, b) => b.value - a.value).slice(0, 6);
+      const tot = sum(g.nodes.filter(n => n.side === d.side).map(n => n.value));
+      showTip(ev, `<b>${val(d.value)}</b> <span class="m">(${fmt(d.value / tot * 100, 0)} %)</span><br>${esc(nm(d.k))}` +
+        `<br><span class="m">${d.side === 'e' ? 'Til' : 'Fra'}: ${ls.map(l => esc(nm(d.side === 'e' ? l.i : l.e))).join(', ')}</span>`);
+    })
+    .on('pointerleave', hideTip);
+  nd.append('text')
+    .attr('x', d => d.side === 'e' ? d.x0 - 6 : d.x1 + 6)
+    .attr('y', d => (d.y0 + d.y1) / 2).attr('dy', '0.35em')
+    .attr('text-anchor', d => d.side === 'e' ? 'end' : 'start')
+    .each(function (d) {
+      const t = d3.select(this);
+      let label = nm(d.k); if (narrow && label.length > 13) label = label.slice(0, 12) + '…';
+      t.append('tspan').text(label + ' ');
+      const v = conv(d.value);
+      t.append('tspan').attr('class', 'v').text(fmt(v, dec(v)));
+    });
+}
+
+function table(flows, total) {
+  const rows = flows.slice().sort((a, b) => b.kt - a.kt);
+  const el = document.getElementById('tblFlows');
+  const tbl = document.createElement('table');
+  const head = tbl.insertRow();
+  ['Produsent', 'Kjøper', unitLbl(), 'Andel', 'Kilde'].forEach(h => { const th = document.createElement('th'); th.textContent = h; head.appendChild(th); });
+  rows.forEach(f => {
+    const tr = tbl.insertRow();
+    [nm(f.e), nm(f.i), fmt(conv(f.kt), 3), fmt(f.kt / total * 100, 1) + ' %', f.est / f.kt > 0.5 ? 'speilet/anslått' : 'importland']
+      .forEach((v, j) => { const td = tr.insertCell(); td.textContent = v; if (j === 1) td.style.textAlign = 'left'; });
+  });
+  el.innerHTML = ''; el.appendChild(tbl);
+}
+
+function csv() {
+  const rows = [];
+  months.forEach(m => D.flows[m].forEach(([e, i, kt, f]) => rows.push([m, e, nm(e), i, nm(i), String(kt).replace('.', ','), ['importland', 'eksportland', 'årstall/12'][f]])));
+  downloadCsv('lng-handel.csv', ['maaned', 'produsent_kode', 'produsent', 'kjoper_kode', 'kjoper', 'kt', 'kilde'], rows);
+}
+
+function stackedBy(side, canvas, legendId, fixed) {
+  const tot = new Map();
+  months.slice(-12).forEach(m => D.flows[m].forEach(f => { const k = f[side]; tot.set(k, (tot.get(k) || 0) + f[2]); }));
+  let keys;
+  if (fixed) keys = Object.keys(fixed);
+  else keys = [...tot.entries()].filter(([k]) => k !== 'REX' && k !== 'UNK').sort((a, b) => b[1] - a[1]).slice(0, 7).map(x => x[0]);
+  const IMP_COLS = [PAL.blue, PAL.orange, PAL.aqua, PAL.yellow, PAL.magenta, PAL.green, PAL.violet];
+  const series = keys.map((k, j) => ({ key: k, label: nm(k), color: fixed ? fixed[k] : IMP_COLS[j] }))
+    .concat([{ key: OTHER, label: 'Andre', color: PAL.gray }]);
+  const ks = new Set(keys);
+  const val = (s) => months.map(m => conv(sum(D.flows[m].filter(f => s.key === OTHER ? !ks.has(f[side]) : f[side] === s.key).map(f => f[2]))));
+  const est = months.map(m => coverage(m) < 0.85);
+  const ch = stackedBars(canvas, months.map(ymLabel), series, val, {
+    est, unit: unitLbl(), dec: 2, yTitle: unitLbl(),
+    title: (it) => ymLong(months[it[0].dataIndex]) + (est[it[0].dataIndex] ? ' (foreløpig)' : ''),
+    footer: (it) => `Totalt: ${fmt(conv(monthTotal(months[it[0].dataIndex])), 2)} ${unitLbl()}`,
+  });
+  ch.options.onClick = (e, els) => { if (els.length) { state.m = months[els[0].index]; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); } };
+  ch.update();
+  legend(legendId, series);
+}
+
+function renderMonthly() {
+  stackedBy(0, 'cMonthly', 'lgMonthly', { ...EXP_COLOR });
+  stackedBy(1, 'cImports', 'lgImports', null);
+}
+</script>
+</body>
+</html>
