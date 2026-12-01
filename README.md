@@ -18,7 +18,11 @@ Both run daily in `update-eia-data.yml`. ncs-production copies them (`fetch_euga
 | `data/lng/trade.json` | `scripts/fetch-lng-trade.py` | Monthly LNG flows exporter → importer (kt) from 2022, with a source flag per flow and per-month metadata (modelled volume, missing large buyers, preliminary flag) |
 | `data/lng/comtrade_raw.json` | same | Raw UN Comtrade rows (HS 271111); the last 18 months are refetched each run |
 | `data/lng/jodi_raw.json` | same | JODI-Gas monthly LNG import/export totals per country (KTONS, TJ or million m³), from the JODI publisher API (no key) |
+| `data/lng/comext_raw.json` | same | Eurostat Comext (DS-045409) EU members' LNG imports by origin (kg); used instead of Comtrade for EU members where available |
+| `data/lng/health.json` | same | Result of the run's checks: latest month per source, failed calls, warnings (stale sources, possible new producers) and fatal problems |
 
 Method: importer-reported Comtrade imports are the base; gaps are filled from exporter-reported exports (mirror), annual imports / 12, and finally JODI totals: an importer's JODI total minus what Comtrade gives is spread over origins by its recent origin mix, capped by each exporter's JODI total (matrix balancing). JODI units are converted (1 Mt = 54.4 PJ = 1.36 bcm) and calibrated per country against Comtrade. Re-exports, confidential origins, landlocked importers, pipeline gas booked as LNG and one-off customs bookings are handled as described in the script docstring.
+
+Checks: the run fails without overwriting `trade.json` when more than 3 Comtrade calls fail, when a month older than 12 months changes total by more than 3 % (15 % for newer, non-preliminary months), when months disappear, or when a full year falls outside 300-520 Mt. The workflow then opens (or comments on) an issue; warnings get their own issue. After a deliberate method change, run the workflow manually with **force** checked.
 
 Runs weekly in `update-lng-data.yml`. Uses the `COMTRADE_PRIMARY` secret (falls back to `COMTRADE_SECONDARY` on 401/403), free keys from comtradedeveloper.un.org, if set, otherwise the slower public preview API.

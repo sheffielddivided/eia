@@ -97,15 +97,16 @@
   <h3>Kilde</h3>
   <ul>
     <li><a href="https://comtradeplus.un.org" target="_blank" rel="noopener">UN Comtrade</a>, varenummer HS 271111 (naturgass, flytende), månedlig nettovekt, fordelt på handelspartner.</li>
+    <li><a href="https://ec.europa.eu/eurostat/comext/newxtweb/" target="_blank" rel="noopener">Eurostat Comext</a>, EU-landenes LNG-import fordelt på opprinnelsesland (samme tolldata som i Comtrade, men publisert rundt en måned tidligere). Brukes i stedet for Comtrade for EU-land der Comext har tall.</li>
     <li><a href="https://www.jodidata.org/gas" target="_blank" rel="noopener">JODI-Gas</a> (IEA, OPEC m.fl.), månedlig total LNG-import og -eksport per land, uten fordeling på handelspartner.</li>
-    <li>Begge oppdateres automatisk hver uke.</li>
+    <li>Alle tre oppdateres automatisk hver uke.</li>
   </ul>
   <h3>Metode</h3>
   <ul>
     <li><b>Importlandenes tall er grunnlaget.</b> De fleste store eksportørene (Qatar, Russland, Algerie m.fl.) rapporterer ikke månedlig, og Australia og Oman holder mottakerland hemmelig. Strømmene bygges derfor fra hva hvert kjøperland oppgir å ha importert, fordelt på opprinnelsesland.</li>
-    <li><b>Hull fylles i to trinn</b> (vist stiplet): For kjøperland som ikke har rapportert en måned, brukes det eksportland som rapporterer (USA, Malaysia, Indonesia, Peru m.fl.) oppgir å ha sendt dit. Kjøperland som bare rapporterer årstall (blant annet Kina fra 2025), får årstallet per opprinnelsesland delt på 12, men bare for år der årstallet finnes. Det fremskrives ingenting.</li>
+    <li><b>Hull fylles i to trinn</b> (vist stiplet): For kjøperland som ikke har rapportert en måned, brukes det eksportland som rapporterer (USA, Malaysia, Indonesia, Peru m.fl.) oppgir å ha sendt dit. Comtrade undervurderer vekten i eksporttallene til enkelte land kraftig (USA med rundt 40 %). Derfor skaleres hvert eksportlands strømmer til landets JODI-total for måneden, og tallene til land med svært ufullstendige eksporttall (som Nigeria) brukes ikke. Kjøperland som bare rapporterer årstall (blant annet Kina fra 2025), får årstallet per opprinnelsesland delt på 12, men bare for år der årstallet finnes. Det fremskrives ingenting.</li>
     <li><b>JODI-totaler som ramme</b> (vist stiplet): Der et kjøperlands totale LNG-import i JODI er større enn det Comtrade-tallene over gir, fordeles differansen på produsentland etter landets leverandørmiks de siste 12 månedene. Samtidig kan ingen produsent få mer enn sin egen JODI-eksport minus det som allerede er fordelt. Det er slik Hormuz-stengningen slår igjennom: Kina «får» lite fra Qatar etter mars 2026 fordi Qatars totale eksport er lav. Russland, Oman, Papua Ny-Guinea, Emiratene og Angola rapporterer ikke til JODI og har derfor ikke noe tak. Det som ikke kan plasseres, havner i «Ukjent opprinnelse». JODI oppgis i tonn, TJ eller m³. Tallene regnes om (1 Mt = 54,4 PJ = 1,36 mrd. m³) og kalibreres per land mot Comtrade i måneder der landet selv har rapportert. Qatars m³-tall ligger for eksempel rundt 20 % høyt.</li>
-    <li><b>Kjente hull:</b> Land som verken rapporterer månedlig til Comtrade eller til JODI (blant annet Pakistan, Bangladesh og Vietnam, og India etter mars 2026), dekkes bare av eksportland som rapporterer. Med JODI ligger årstotalen på 400–420 Mt, nær bransjetallene (GIIGNL/IGU, rundt 430 Mt i 2025). Fordelingen på leverandør er modellert for en større del av de siste månedene.</li>
+    <li><b>Kjente hull:</b> Land som verken rapporterer månedlig til Comtrade eller til JODI (blant annet Pakistan, Bangladesh og Vietnam, og India etter mars 2026), dekkes bare av eksportland som rapporterer. Med JODI ligger årstotalen på 400–425 Mt, nær bransjetallene (GIIGNL/IGU, rundt 430 Mt i 2025). Fordelingen på leverandør er modellert for en større del av de siste månedene.</li>
     <li><b>Rensing:</b> Bare land med flytende-gass-anlegg regnes som produsenter. Annen opprinnelse er re-eksport fra importterminaler (f.eks. Belgia, Spania, Singapore). Den holdes utenfor, fordi lasten allerede er telt som import hos første kjøper. Hemmeligholdt opprinnelse vises som «Ukjent opprinnelse». Land uten kyst er holdt utenfor, og kjente tilfeller av rørgass ført som LNG er fjernet (Israel→Egypt/Jordan, Mozambique→Sør-Afrika, Algerie→Tunisia, USA→Mexico).</li>
     <li>Omregning: 1 Mt LNG ≈ 1,36 mrd. m³ naturgass (Energy Institute).</li>
   </ul>
@@ -163,7 +164,9 @@ loadPage('data/lng/trade.json', (data) => {
   seg('unitSeg', v => { state.unit = v; render(); renderMonthly(); });
   document.getElementById('csvBtn').addEventListener('click', csv);
   tableToggle();
-  document.getElementById('stamp').textContent = `Sist oppdatert ${new Date(D.updatedAt).toLocaleDateString('nb-NO')}. Nyeste måned med data: ${ymLong(months[months.length - 1])}.`;
+  const src = D.sourcesLatest || {};
+  const srcTxt = Object.entries(src).filter(([, v]) => v).map(([k, v]) => `${k} til ${ymLong(v.replace(/^(\d{4})-?(\d{2})$/, '$1-$2'))}`).join(', ');
+  document.getElementById('stamp').textContent = `Sist oppdatert ${new Date(D.updatedAt).toLocaleDateString('nb-NO')}. Nyeste måned med data: ${ymLong(months[months.length - 1])}.` + (srcTxt ? ` Kildene har tall ${srcTxt}.` : '');
   let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(render, 150); });
   render(); renderMonthly();
 });

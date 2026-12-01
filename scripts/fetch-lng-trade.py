@@ -13,9 +13,14 @@ older months only if missing.
 How flows are put together, per month:
   1. Importer-reported imports by origin ("M"). Most big LNG exporters (Qatar,
      Russia, Algeria, ...) report nothing, and Australia/Oman hide their
-     destinations, so the importers' side is the backbone.
+     destinations, so the importers' side is the backbone. For EU members,
+     Eurostat Comext (same customs data, published ~1 month earlier) replaces
+     Comtrade in months where Comext has the member's data.
   2. For importers that have not reported the month: exporter-reported exports
      to them ("X"), from exporters that do report (USA, Malaysia, Indonesia, ...).
+     Comtrade's export weights are badly off for some exporters (USA ~0.6x,
+     Trinidad, Nigeria), so each exporter's rows are scaled to its JODI total
+     for the month when the ratio is 1.1-2.5, and not used when above 2.5.
   3. For importers that only report annually (China from 2025, Kuwait, ...):
      the annual import by origin / 12, for origins not already covered by 2.
      Only within a year that has annual data; nothing is projected forward.
@@ -28,6 +33,12 @@ How flows are put together, per month:
      only used as caps, never to add volume.
 Each flow carries a flag (0 = importer, 1 = exporter mirror, 2 = annual / 12
 or outlier-corrected, 3 = modelled from JODI totals).
+
+Checks (see check_health): the run fails, without overwriting trade.json,
+when many Comtrade calls fail, when older months change more than expected,
+or when annual totals fall outside a plausible range. Warnings (stale sources,
+possible new LNG producers among unlisted origins) go to data/lng/health.json
+and the GitHub job summary. LNG_FORCE=1 overrides the checks.
 
 Cleaning:
   - Origins outside EXPORTERS (countries with liquefaction plants) are not
@@ -64,6 +75,13 @@ ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / 'data' / 'lng' / 'comtrade_raw.json'
 OUT = ROOT / 'data' / 'lng' / 'trade.json'
 JODI_RAW = ROOT / 'data' / 'lng' / 'jodi_raw.json'
+COMEXT_RAW = ROOT / 'data' / 'lng' / 'comext_raw.json'
+HEALTH = ROOT / 'data' / 'lng' / 'health.json'
+COMEXT = 'https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data/DS-045409'
+EU27_ISO2 = {'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR',
+             'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK'}
+MIRROR_SCALE = (1.1, 2.5)   # scale exporter rows to JODI within this ratio range
+LOG = {'errors': [], 'warnings': [], 'sources': {}}
 JODI_FILES = 'https://api.publisher.jodidata.org/web/files/gas'
 JODI_DL = 'https://www.jodidata.org/jodi-publisher/gas/{pub}/{file}'
 # Unit conversion to kt LNG: KTONS as is, TJ (GCV) / 54.4, million m3 / 1.36
@@ -216,6 +234,7 @@ def update_raw(raw):
                 rows = query('M', flow, chunk)
             except Exception as e:
                 print(f'  FAILED {chunk}: {e}', file=sys.stderr)
+                LOG['errors'].append(f'Comtrade {flow} {chunk[0]}..{chunk[-1]}: {e}')
                 continue
             byp = group_by_period(rows)
             for p in chunk:
@@ -233,6 +252,7 @@ def update_raw(raw):
                 tot = query('A', 'M', [y], partner=0)
             except Exception as e:
                 print(f'  FAILED annual {y}: {e}', file=sys.stderr)
+                LOG['errors'].append(f'Comtrade annual {y}: {e}')
                 continue
             # Only importers of some size (>= 0.1 Mt/yr) are worth a call each
             ydata['reporters'] = sorted({r['reporterCode'] for r in tot
@@ -253,6 +273,7 @@ def update_raw(raw):
                 by[str(rep)] = compact(query('A', 'M', [y], reporters=[rep]))
             except Exception as e:
                 print(f'  FAILED annual {y} {rep}: {e}', file=sys.stderr)
+                LOG['errors'].append(f'Comtrade annual {y} reporter {rep}: {e}')
 
 
 def http_bytes(url, attempt=0):
@@ -289,6 +310,32 @@ def fetch_jodi():
                 .setdefault(r['TIME_PERIOD'], {})[r['UNIT_MEASURE']] = v
     print(f'[JODI] publication {meta["publicationId"]}: {len(out)} countries')
     return out
+
+
+def fetch_comext(cache):
+    """EU members' LNG imports by origin from Eurostat Comext (kg), cached as
+    {YYYYMM: [[reporter_iso2, partner_iso2, kg], ...]}."""
+    from eurostat_common import records
+    months = ym_list()
+    recent = set(months[-REFRESH_MONTHS:])
+    todo = [p for p in months if p in recent or p not in cache]
+    for i in range(0, len(todo), 6):
+        chunk = todo[i:i + 6]
+        q = [('format', 'JSON'), ('lang', 'en'), ('freq', 'M'), ('product', HS),
+             ('flow', '1'), ('indicators', 'QUANTITY_IN_100KG')]
+        q += [('time', f'{p[:4]}-{p[4:]}') for p in chunk]
+        print(f'[Comext] {chunk[0]}..{chunk[-1]}', flush=True)
+        js = json.loads(http_bytes(f'{COMEXT}?{urllib.parse.urlencode(q)}'))
+        rows = {}
+        for co, v in records(js):
+            r, pa = co['reporter'], co['partner']
+            if r not in EU27_ISO2 or len(pa) != 2 or v <= 0:
+                continue
+            rows.setdefault(co['time'].replace('-', ''), []).append([r, pa, round(v * 100)])
+        for p in chunk:
+            if rows.get(p):
+                cache[p] = rows[p]
+    return cache
 
 
 def jodi_kg(units):
@@ -335,7 +382,10 @@ def balance(need, seed, caps, iters=60):
 
 
 def model_jodi(by_month, meta, jodi, iso2to3):
-    """Step 4: fill importer gaps from JODI totals (flag 3)."""
+    """Step 4: fill importer gaps from JODI totals. Returns the modelled
+    additions per month, {m: {(e, i): kg}}, kept apart from the reported
+    flows so they can be shown separately (flag 3)."""
+    mod = {}
     J = {}
     for c2, flows in jodi.items():
         c3 = iso2to3.get(c2)
@@ -409,13 +459,9 @@ def model_jodi(by_month, meta, jodi, iso2to3):
             mix = mix or world
             t = sum(mix.values())
             seed[c] = {e: v / t for e, v in mix.items()} if t else {'UNK': 1.0}
-        added = 0.0
-        for (e, i), v in balance(need, seed, caps).items():
-            ov, of = flows.get((e, i), (0.0, 3))
-            flows[(e, i)] = (ov + v, 3 if ov == 0 else max(of, 1))
-            added += v
-        meta[m]['modelledKt'] = round(added / 1e6)
-    return k_imp, k_exp
+        mod[m] = balance(need, seed, caps)
+        meta[m]['modelledKt'] = round(sum(mod[m].values()) / 1e6)
+    return k_imp, k_exp, mod
 
 
 def mark_missing(by_month, meta, jodi_imp, annual_imp, min_kg=1e9, prelim_share=0.10):
@@ -495,7 +541,7 @@ def fix_outliers(by_month, window=6, ratio=2.5, min_excess=3e8):
                         fl[k] = (v * f_scale, 2)
 
 
-def build(raw, jodi=None):
+def build(raw, jodi=None, comext=None):
     ref = load_ref()
     iso = {c: v[0] for c, v in ref.items()}
     iso[TAIWAN] = 'TWN'
@@ -512,13 +558,28 @@ def build(raw, jodi=None):
             return None
         return iso[code]
 
+    iso2_m49 = iso2_to_m49(ref, raw)
+    # JODI export totals (kg) by M49 exporter code, for scaling mirror rows
+    jexp = {}
+    for c2, fl in (jodi or {}).items():
+        m49 = iso2_m49.get(c2)
+        if m49 in EXPORTERS:
+            for per, units in fl.get('EXPLNG', {}).items():
+                kg = jodi_kg(units)
+                if kg:
+                    jexp[(m49, per.replace('-', ''))] = kg
+    comext = comext or {}
     months = [p for p in ym_list() if p in raw.get('M', {})]
     flows_out, meta, by_month = {}, {}, {}
     for p in months:
         # Unit value fallback for rows without weight
         uv = sorted(r[3] / r[2] for r in raw['M'][p] if r[2] and r[3] and r[1] != 0)
         med = uv[len(uv) // 2] if uv else None
-        reported = {r[0] for r in raw['M'][p]}
+        # EU members covered by Comext this month: use Comext instead of Comtrade
+        cx_rows = [(iso2_m49.get(r), 158 if pa == 'TW' else iso2_m49.get(pa, 899), kg)
+                   for r, pa, kg in comext.get(p, [])]
+        cx_rep = {r for r, _, _ in cx_rows if r}
+        reported = {r[0] for r in raw['M'][p]} | cx_rep
         flows = {}
 
         def add(e, i, kg, flag):
@@ -531,18 +592,37 @@ def build(raw, jodi=None):
             flows[k] = (v + kg, max(f, flag))
 
         for rep, par, kg, usd in raw['M'][p]:
-            if par == 0 or rep == 97 or (par, rep) in PIPE_PAIRS or par == rep:
+            if par == 0 or rep == 97 or rep in cx_rep or (par, rep) in PIPE_PAIRS or par == rep:
                 continue
             if kg is None and med and usd:
                 kg = usd / med
             add(node(par, 'exp'), node(rep, 'imp'), kg, 0)
+        for rep, par, kg in cx_rows:
+            if rep and par != rep and (par, rep) not in PIPE_PAIRS:
+                add(node(par, 'exp'), node(rep, 'imp'), kg, 0)
+
+        # Exporter-side totals in Comtrade vs JODI: scale factor per exporter
+        xworld = {}
+        for rep, par, kg, usd in raw.get('X', {}).get(p, []):
+            if par == 0 and kg:
+                xworld[rep] = kg
+        xscale = {}
+        for rep, w in xworld.items():
+            j = jexp.get((rep, p))
+            if j:
+                r = j / w
+                xscale[rep] = r if MIRROR_SCALE[0] <= r <= MIRROR_SCALE[1] else \
+                    (None if r > MIRROR_SCALE[1] else 1.0)
 
         mirrored = set()
         for rep, par, kg, usd in raw.get('X', {}).get(p, []):
             if rep not in EXPORTERS or par == 0 or par in reported or (rep, par) in PIPE_PAIRS:
                 continue
+            sc = xscale.get(rep, 1.0)
+            if sc is None or kg is None:
+                continue
             imp = node(par, 'imp')
-            add(EXPORTERS[rep], imp, kg, 1)
+            add(EXPORTERS[rep], imp, kg * sc, 1)
             mirrored.add((rep, par))
 
         ann = raw.get('A', {}).get(p[:4], {}).get('by', {})
@@ -561,10 +641,11 @@ def build(raw, jodi=None):
                                                  if r not in LANDLOCKED and r != 97])}
 
     fix_outliers(by_month)
+    mod = {}
     if jodi:
-        iso2to3 = {v[2]: v[0] for v in ref.values() if v[2] and v[0]}
+        iso2to3 = {c2: iso[c] for c2, c in iso2_m49.items() if iso.get(c)}
         iso2to3['TW'] = 'TWN'
-        k_imp, k_exp = model_jodi(by_month, meta, jodi, iso2to3)
+        k_imp, k_exp, mod = model_jodi(by_month, meta, jodi, iso2to3)
         jodi_imp = {iso2to3[c2]: set(f.get('IMPLNG', {})) for c2, f in jodi.items()
                     if c2 in iso2to3}
         print('  JODI factors, importers:', {k: round(v, 2) for k, v in sorted(k_imp.items())})
@@ -577,8 +658,9 @@ def build(raw, jodi=None):
                 annual_imp.setdefault(c, set()).add(y)
     mark_missing(by_month, meta, jodi_imp if jodi else {}, annual_imp)
     for key, flows in by_month.items():
-        lst = sorted(([e, i, round(v / 1e6, 1), f] for (e, i), (v, f) in flows.items()
-                      if v >= 5e4), key=lambda x: -x[2])
+        lst = [[e, i, round(v / 1e6, 1), f] for (e, i), (v, f) in flows.items() if v >= 5e4]
+        lst += [[e, i, round(v / 1e6, 1), 3] for (e, i), v in mod.get(key, {}).items() if v >= 5e4]
+        lst.sort(key=lambda x: -x[2])
         if not lst:
             meta.pop(key, None)
             continue
@@ -601,20 +683,147 @@ def build(raw, jodi=None):
     }
 
 
+def iso2_to_m49(ref, raw):
+    """ISO2 -> M49. Several codes can share an ISO2 (USA 840/842, India
+    356/699, Belgium 56/58, ...): take the one Comtrade's data actually uses.
+    Taiwan is left out (Comtrade uses 490 'Other Asia, nes')."""
+    used = {}
+    for store in (raw.get('M', {}), raw.get('X', {})):
+        for rows in store.values():
+            for r in rows:
+                used[r[0]] = used.get(r[0], 0) + 1
+                used[r[1]] = used.get(r[1], 0) + 1
+    out = {}
+    for c, v in sorted(ref.items(), key=lambda cv: used.get(cv[0], 0)):
+        if v[2]:
+            out[v[2]] = c           # most used code is written last
+    out.pop('TW', None)
+    return out
+
+
+def candidate_producers(raw, months, ref, recent=6, min_kg=3e8, jodi=None):
+    """Unlisted origins that look like new LNG exporters: >= 0.3 Mt to at
+    least two importers over the last months, and more exported than the
+    origin itself imported (so not a re-export hub)."""
+    ms = [p for p in months if raw['M'].get(p)][-recent:]
+    out_kg, buyers, in_kg = {}, {}, {}
+    for p in ms:
+        for rep, par, kg, usd in raw['M'][p]:
+            if not kg or par == 0:
+                continue
+            in_kg[rep] = in_kg.get(rep, 0) + kg
+            if par in EXPORTERS or par in UNKNOWN or par == rep or (par, rep) in PIPE_PAIRS \
+                    or rep in LANDLOCKED:
+                continue
+            out_kg[par] = out_kg.get(par, 0) + kg
+            buyers.setdefault(par, set()).add(rep)
+    # The origin's own LNG imports per JODI count too (hubs such as Belgium)
+    iso2 = iso2_to_m49(ref, raw)
+    pers = {f'{p[:4]}-{p[4:]}' for p in ms}
+    for c2, fl in (jodi or {}).items():
+        c = iso2.get(c2)
+        for per, units in fl.get('IMPLNG', {}).items():
+            if c and per in pers:
+                in_kg[c] = in_kg.get(c, 0) + (jodi_kg(units) or 0)
+    return [f'{ref.get(c, ("", str(c)))[1]} ({v / 1e9:.2f} Mt to {len(buyers[c])} importers)'
+            for c, v in sorted(out_kg.items(), key=lambda x: -x[1])
+            if v >= min_kg and len(buyers[c]) >= 2 and in_kg.get(c, 0) < v]
+
+
+def check_health(old, new):
+    """Compare the new output with the committed one. Returns fatal problems."""
+    fatal = []
+    if len(LOG['errors']) > 3:
+        fatal.append(f'{len(LOG["errors"])} failed Comtrade calls')
+    if old:
+        if len(new['months']) < len(old['months']):
+            fatal.append(f'months dropped: {len(old["months"])} -> {len(new["months"])}')
+        tot = lambda d, m: sum(f[2] for f in d['flows'].get(m, []))
+        newest = new['months'][-1] if new['months'] else ''
+        y, mo = int(newest[:4]), int(newest[5:])
+        cut_old = f'{y - 1}-{mo:02d}'           # older than 12 months
+        for m in old['months']:
+            if old['meta'].get(m, {}).get('prelim') or new['meta'].get(m, {}).get('prelim'):
+                continue
+            a, b = tot(old, m), tot(new, m)
+            if not a:
+                continue
+            ch = abs(b / a - 1)
+            limit = 0.03 if m < cut_old else 0.15
+            if ch > limit:
+                fatal.append(f'{m}: total changed {a / 1e3:.1f} -> {b / 1e3:.1f} Mt '
+                             f'({ch * 100:.0f} % > {limit * 100:.0f} %)')
+    years = {}
+    for m in new['months']:
+        years.setdefault(m[:4], []).append(sum(f[2] for f in new['flows'][m]) / 1e3)
+    for yv, vals in years.items():
+        if len(vals) == 12 and not 300 <= sum(vals) <= 520:
+            fatal.append(f'{yv}: annual total {sum(vals):.0f} Mt outside 300-520 Mt')
+    return fatal
+
+
 def main():
     raw = json.loads(RAW.read_text()) if RAW.exists() else {}
+    jodi = json.loads(JODI_RAW.read_text()) if JODI_RAW.exists() else None
+    comext = json.loads(COMEXT_RAW.read_text()) if COMEXT_RAW.exists() else {}
     print('Comtrade API:', 'keyed' if KEY else 'public preview (no key)')
     if '--build-only' not in sys.argv:
         update_raw(raw)
         save_raw(raw)
-    jodi = json.loads(JODI_RAW.read_text()) if JODI_RAW.exists() else None
-    if '--build-only' not in sys.argv:
         try:
             jodi = fetch_jodi()
             JODI_RAW.write_text(json.dumps(jodi, separators=(',', ':')))
         except Exception as e:
             print(f'  FAILED JODI (using cache): {e}', file=sys.stderr)
-    out = build(raw, jodi)
+            LOG['warnings'].append(f'JODI fetch failed, using cached data: {e}')
+        try:
+            comext = fetch_comext(comext)
+            COMEXT_RAW.write_text(json.dumps(comext, separators=(',', ':')))
+        except Exception as e:
+            print(f'  FAILED Comext (using cache): {e}', file=sys.stderr)
+            LOG['warnings'].append(f'Comext fetch failed, using cached data: {e}')
+
+    out = build(raw, jodi, comext)
+
+    # Source freshness
+    today = date.today()
+    def age(per):      # months between per (YYYYMM or YYYY-MM) and today
+        per = per.replace('-', '')
+        return (today.year - int(per[:4])) * 12 + today.month - int(per[4:6])
+    last_ct = max((p for p, rows in raw.get('M', {}).items() if len(rows) > 100), default=None)
+    last_jodi = max((per for f in (jodi or {}).values() for s in f.values() for per in s), default=None)
+    last_cx = max(comext, default=None)
+    for name, per, limit in (('Comtrade', last_ct, 6), ('JODI', last_jodi, 4), ('Comext', last_cx, 4)):
+        LOG['sources'][name] = per
+        if not per or age(per) > limit:
+            LOG['warnings'].append(f'{name} looks stale: latest month {per}')
+    ref = load_ref()
+    for c in candidate_producers(raw, sorted(raw.get('M', {})), ref, jodi=jodi):
+        LOG['warnings'].append(f'Possible new LNG producer or misclassified flow: {c}')
+
+    old = json.loads(OUT.read_text()) if OUT.exists() else None
+    fatal = check_health(old, out)
+    health = {'checkedAt': out['updatedAt'], 'sources': LOG['sources'],
+              'errors': LOG['errors'], 'warnings': LOG['warnings'], 'fatal': fatal}
+    HEALTH.write_text(json.dumps(health, indent=1, ensure_ascii=False))
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        with open(summary, 'a') as fh:
+            fh.write('## LNG trade data\n\n')
+            fh.write(f'Sources (latest month): {LOG["sources"]}\n\n')
+            for title, items in (('Fatal', fatal), ('Errors', LOG['errors']),
+                                 ('Warnings', LOG['warnings'])):
+                if items:
+                    fh.write(f'### {title}\n' + ''.join(f'- {x}\n' for x in items) + '\n')
+    for w in LOG['warnings']:
+        print('WARNING:', w)
+    if fatal and os.environ.get('LNG_FORCE') != '1':
+        for f in fatal:
+            print('FATAL:', f, file=sys.stderr)
+        print('Checks failed: trade.json NOT updated (set LNG_FORCE=1 to override).',
+              file=sys.stderr)
+        sys.exit(1)
+    out['sourcesLatest'] = LOG['sources']
     OUT.write_text(json.dumps(out, separators=(',', ':'), ensure_ascii=False))
     last = out['months'][-1] if out['months'] else None
     print(f'Wrote {OUT} ({len(out["months"])} months, last {last})')
