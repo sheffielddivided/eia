@@ -14,10 +14,11 @@
 <style>
   .sankey-wrap { position: relative; width: 100%; }
   .sankey-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
-  .sankey-wrap .lnk { fill: none; stroke-opacity: .42; transition: stroke-opacity .12s; }
-  .sankey-wrap .lnk.est { stroke-dasharray: 3 2; }
-  .sankey-wrap.hl .lnk { stroke-opacity: .08; }
-  .sankey-wrap.hl .lnk.on { stroke-opacity: .75; }
+  .sankey-wrap .lnk { fill: none; stroke-opacity: .5; transition: stroke-opacity .12s; }
+  .sankey-wrap .lnk.est { stroke-opacity: .26; }
+  .sankey-wrap.hl .lnk { stroke-opacity: .06; }
+  .sankey-wrap.hl .lnk.on { stroke-opacity: .8; }
+  .sankey-wrap.hl .lnk.est.on { stroke-opacity: .38; }
   .sankey-wrap .nd rect { cursor: pointer; }
   .sankey-wrap text { font-size: 11px; fill: var(--text); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
   .sankey-wrap text .v { fill: var(--muted); }
@@ -31,8 +32,8 @@
                      border-radius: 6px; padding: .3rem .55rem; cursor: pointer; }
   .monthnav button:disabled { opacity: .35; cursor: default; }
   .keyrow { display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .74rem; color: var(--muted); margin-top: .5rem; }
-  .keyrow i { display: inline-block; width: 18px; height: 0; border-top: 6px solid rgba(139,148,158,.6); vertical-align: middle; margin-right: .3rem; }
-  .keyrow i.est { border-top-style: dashed; }
+  .keyrow i { display: inline-block; width: 18px; height: 8px; border-radius: 2px; background: rgba(57,135,229,.55); vertical-align: middle; margin-right: .3rem; }
+  .keyrow i.est { background: rgba(57,135,229,.26); }
   .warn { font-size: .76rem; color: #d29922; margin: -.25rem 0 .6rem; }
 </style>
 </head>
@@ -70,7 +71,7 @@
     <p class="card-desc" id="sankeyDesc"></p>
     <div class="warn" id="sankeyWarn"></div>
     <div class="sankey-wrap" id="sankey"></div>
-    <div class="keyrow"><span><i></i>Rapportert av importlandet</span><span><i class="est"></i>Speilet fra eksportlandet, anslått fra årstall eller modellert fra JODI-totaler</span></div>
+    <div class="keyrow"><span><i></i>Rapportert av kjøperlandet</span><span><i class="est"></i>Blek del: speilet fra eksportlandet, anslått fra årstall eller modellert fra JODI-totaler</span></div>
     <button class="tbl-toggle" data-t="tblFlows">Vis tabell</button>
     <button class="tbl-toggle" id="csvBtn">Last ned CSV</button>
     <div class="tbl-wrap" id="tblFlows"></div>
@@ -90,6 +91,25 @@
     <div class="chart-wrapper short"><canvas id="cImports"></canvas></div>
     <div class="legend" id="lgImports"></div>
   </div>
+
+  <div class="section-title">Kvalitet</div>
+  <div class="card" id="benchCard">
+    <div class="card-head"><h2 id="benchTitle">Kontroll mot Energy Institute</h2></div>
+    <p class="card-desc" id="benchDesc"></p>
+    <div class="chart-wrapper short"><canvas id="cBench"></canvas></div>
+    <div class="legend" id="lgBench"></div>
+    <button class="tbl-toggle" data-t="tblBenchImp">Vis kjøperland</button>
+    <button class="tbl-toggle" data-t="tblBenchPairs">Vis største handelsstrømmer</button>
+    <div class="tbl-wrap" id="tblBenchImp"></div>
+    <div class="tbl-wrap" id="tblBenchPairs"></div>
+  </div>
+
+  <div class="card" id="revCard">
+    <div class="card-head"><h2>Hvordan anslagene endrer seg</h2></div>
+    <p class="card-desc" id="revDesc"></p>
+    <div class="chart-wrapper short" id="revChartWrap"><canvas id="cRev"></canvas></div>
+    <div class="legend" id="lgRev"></div>
+  </div>
 </template>
 
 <footer>
@@ -108,6 +128,7 @@
     <li><b>JODI-totaler som ramme</b> (vist stiplet): Der et kjøperlands totale LNG-import i JODI er større enn det Comtrade-tallene over gir, fordeles differansen på produsentland etter landets leverandørmiks de siste 12 månedene. Samtidig kan ingen produsent få mer enn sin egen JODI-eksport minus det som allerede er fordelt. Det er slik Hormuz-stengningen slår igjennom: Kina «får» lite fra Qatar etter mars 2026 fordi Qatars totale eksport er lav. Russland, Oman, Papua Ny-Guinea, Emiratene og Angola rapporterer ikke til JODI og har derfor ikke noe tak. Det som ikke kan plasseres, havner i «Ukjent opprinnelse». JODI oppgis i tonn, TJ eller m³. Tallene regnes om (1 Mt = 54,4 PJ = 1,36 mrd. m³) og kalibreres per land mot Comtrade i måneder der landet selv har rapportert. Qatars m³-tall ligger for eksempel rundt 20 % høyt.</li>
     <li><b>Kjente hull:</b> Land som verken rapporterer månedlig til Comtrade eller til JODI (blant annet Pakistan, Bangladesh og Vietnam, og India etter mars 2026), dekkes bare av eksportland som rapporterer. Med JODI ligger årstotalen på 400–425 Mt, nær bransjetallene (GIIGNL/IGU, rundt 430 Mt i 2025). Fordelingen på leverandør er modellert for en større del av de siste månedene.</li>
     <li><b>Rensing:</b> Bare land med flytende-gass-anlegg regnes som produsenter. Annen opprinnelse er re-eksport fra importterminaler (f.eks. Belgia, Spania, Singapore). Den holdes utenfor, fordi lasten allerede er telt som import hos første kjøper. Hemmeligholdt opprinnelse vises som «Ukjent opprinnelse». Land uten kyst er holdt utenfor, og kjente tilfeller av rørgass ført som LNG er fjernet (Israel→Egypt/Jordan, Mozambique→Sør-Afrika, Algerie→Tunisia, USA→Mexico).</li>
+    <li><b>Energy Institute</b> (Statistical Review, årlig i juni) brukes på to måter. Årlig LNG-eksport per land for årene før kontrollåret kalibrerer JODI-tallene til eksportørene. For kjøperland uten egne tall i Comtrade, som Kuwait og Tyrkia, gir EI-matrisen leverandørmiksen det modellerte volumet fordeles etter. Kontrollen mot EI-matrisen for siste år viser hvor godt resten treffer.</li>
     <li>Omregning: 1 Mt LNG ≈ 1,36 mrd. m³ naturgass (Energy Institute).</li>
   </ul>
 </footer>
@@ -161,14 +182,16 @@ loadPage('data/lng/trade.json', (data) => {
   document.getElementById('prevM').addEventListener('click', () => step(-1));
   document.getElementById('nextM').addEventListener('click', () => step(1));
   seg('spanSeg', v => { state.span = +v; render(); });
-  seg('unitSeg', v => { state.unit = v; render(); renderMonthly(); });
+  seg('unitSeg', v => { state.unit = v; render(); renderMonthly(); renderBench(); });
   document.getElementById('csvBtn').addEventListener('click', csv);
   tableToggle();
   const src = D.sourcesLatest || {};
   const srcTxt = Object.entries(src).filter(([, v]) => v).map(([k, v]) => `${k} til ${ymLong(v.replace(/^(\d{4})-?(\d{2})$/, '$1-$2'))}`).join(', ');
   document.getElementById('stamp').textContent = `Sist oppdatert ${new Date(D.updatedAt).toLocaleDateString('nb-NO')}. Nyeste måned med data: ${ymLong(months[months.length - 1])}.` + (srcTxt ? ` Kildene har tall ${srcTxt}.` : '');
   let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(render, 150); });
-  render(); renderMonthly();
+  render(); renderMonthly(); renderBench();
+  fetch('data/lng/revisions.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null)
+    .then(renderRevisions).catch(() => renderRevisions(null));
 });
 
 const monthTotal = (m) => sum((D.flows[m] || []).map(f => f[2]));
@@ -277,7 +300,14 @@ function drawSankey(links, ET, IT) {
     .nodeAlign(d3.sankeyJustify)
     .nodeSort((a, b) => a.side !== b.side ? 0 : order(a.side)(a, b))
     .extent([[labW, 22], [W - labW, H - 4]]);
-  const g = sk({ nodes: nodes.map(d => ({ ...d })), links: links.map(l => ({ source: 'e:' + l.e, target: 'i:' + l.i, value: l.kt, est: l.est, e: l.e, i: l.i })) });
+  // Each flow is drawn as two bands: the part the buyer reported (full colour)
+  // and the estimated/modelled part (pale), so uncertainty is visible without noise
+  const parts = links.flatMap(l => {
+    const base = { source: 'e:' + l.e, target: 'i:' + l.i, e: l.e, i: l.i, tot: l.kt, estTot: l.est };
+    return [l.kt - l.est > 0.5 && { ...base, value: l.kt - l.est, est: false },
+      l.est > 0.5 && { ...base, value: l.est, est: true }].filter(Boolean);
+  });
+  const g = sk({ nodes: nodes.map(d => ({ ...d })), links: parts });
 
   const svg = d3.select(wrap).append('svg').attr('viewBox', `0 0 ${W} ${H}`).attr('role', 'img')
     .attr('aria-label', 'Sankey-diagram over LNG-handel fra produsentland til kjøperland');
@@ -296,14 +326,14 @@ function drawSankey(links, ET, IT) {
   const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
   svg.append('g').selectAll('path').data(g.links).join('path')
-    .attr('class', d => 'lnk' + (d.est / d.value > 0.5 ? ' est' : ''))
+    .attr('class', d => 'lnk' + (d.est ? ' est' : ''))
     .attr('d', d3.sankeyLinkHorizontal())
     .attr('stroke', d => expColor(d.e))
     .attr('stroke-width', d => Math.max(1, d.width))
     .on('pointermove', (ev, d) => {
-      wrap.classList.add('hl'); svg.selectAll('.lnk').classed('on', x => x === d);
-      const share = d.est / d.value;
-      showTip(ev, `<b>${val(d.value)}</b><br>${esc(nm(d.e))} → ${esc(nm(d.i))}` +
+      wrap.classList.add('hl'); svg.selectAll('.lnk').classed('on', x => x.e === d.e && x.i === d.i);
+      const share = d.estTot / d.tot;
+      showTip(ev, `<b>${val(d.tot)}</b><br>${esc(nm(d.e))} → ${esc(nm(d.i))}` +
         (share > 0.01 ? `<br><span class="m">${fmt(share * 100, 0)} % speilet, anslått eller modellert</span>` : ''));
     })
     .on('pointerleave', hideTip);
@@ -315,7 +345,9 @@ function drawSankey(links, ET, IT) {
     .on('pointermove', (ev, d) => {
       wrap.classList.add('hl');
       svg.selectAll('.lnk').classed('on', l => (d.side === 'e' ? l.source : l.target) === d);
-      const ls = (d.side === 'e' ? d.sourceLinks : d.targetLinks).slice().sort((a, b) => b.value - a.value).slice(0, 6);
+      const byPeer = new Map();
+      (d.side === 'e' ? d.sourceLinks : d.targetLinks).forEach(l => { const k = d.side === 'e' ? l.i : l.e; byPeer.set(k, (byPeer.get(k) || 0) + l.value); });
+      const ls = [...byPeer.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k]) => (d.side === 'e' ? { i: k } : { e: k }));
       const tot = sum(g.nodes.filter(n => n.side === d.side).map(n => n.value));
       showTip(ev, `<b>${val(d.value)}</b> <span class="m">(${fmt(d.value / tot * 100, 0)} %)</span><br>${esc(nm(d.k))}` +
         `<br><span class="m">${d.side === 'e' ? 'Til' : 'Fra'}: ${ls.map(l => esc(nm(d.side === 'e' ? l.i : l.e))).join(', ')}</span>`);
@@ -350,7 +382,7 @@ function table(flows, total) {
 
 function csv() {
   const rows = [];
-  months.forEach(m => D.flows[m].forEach(([e, i, kt, f]) => rows.push([m, e, nm(e), i, nm(i), String(kt).replace('.', ','), ['importland', 'eksportland', 'årstall/12 eller korrigert', 'modellert (JODI)'][f]])));
+  months.forEach(m => D.flows[m].forEach(([e, i, kt, f]) => rows.push([m, e, nm(e), i, nm(i), String(kt).replace('.', ','), ['importland', 'eksportland', 'årstall/12', 'modellert (JODI)'][f]])));
   downloadCsv('lng-handel.csv', ['maaned', 'produsent_kode', 'produsent', 'kjoper_kode', 'kjoper', 'kt', 'kilde'], rows);
 }
 
@@ -384,6 +416,72 @@ function stackedBy(side, canvas, legendId, fixed) {
   ch.options.onClick = (e, els) => { if (els.length) { state.m = months[els[0].index]; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); } };
   ch.update();
   legend(legendId, series);
+}
+
+// Annual comparison with the Energy Institute's LNG trade matrix (bcm)
+function renderBench() {
+  const B = D.benchmark, card = document.getElementById('benchCard');
+  if (!B) { card.style.display = 'none'; return; }
+  const toU = (bcm) => state.unit === 'mt' ? bcm / BCM_PER_MT : bcm;   // page unit
+  const pct = (a, b) => b ? fmtPct((a / b - 1) * 100, 0) : '–';
+  const seeded = B.eiSeeded.map(nm);
+  document.getElementById('benchTitle').textContent = `Kontroll mot Energy Institute, ${B.year}`;
+  document.getElementById('benchDesc').textContent =
+    `Årstallene her sammenlignet med Energy Institutes Statistical Review (bygger på GIIGNL og S&P Global). ` +
+    `Totalt ${fmt(toU(B.world[0]), 0)} mot ${fmt(toU(B.world[1]), 0)} ${unitLbl()}. ` +
+    `Volumvektet avvik: ${fmt(B.error.exporters, 1)} % per produsent, ${fmt(B.error.importers, 1)} % per kjøper og ` +
+    `${fmt(B.error.pairs, 1)} % per handelsstrøm.` +
+    (seeded.length ? ` ${seeded.length > 1 ? seeded.slice(0, -1).join(', ') + ' og ' + seeded[seeded.length - 1] : seeded[0]} har ikke egne tall, og leverandørmiksen deres er hentet fra EI. De er derfor holdt utenfor avvikstallene.` : '') +
+    ` EIs tall omfatter re-eksport, som her holdes utenfor.`;
+  const rows = B.exporters.slice(0, 12);
+  draw('cBench', {
+    type: 'bar',
+    data: { labels: rows.map(r => nm(r[0])), datasets: [
+      { label: 'Denne siden', data: rows.map(r => toU(r[1])), backgroundColor: alpha(PAL.blue, .85), borderRadius: 3, barPercentage: .9, categoryPercentage: .7 },
+      { label: 'Energy Institute', data: rows.map(r => toU(r[2])), backgroundColor: alpha(PAL.grayLight, .7), borderRadius: 3, barPercentage: .9, categoryPercentage: .7 },
+    ] },
+    options: {
+      maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      scales: { x: xCat({ ticks: { autoSkip: false, maxRotation: 45, minRotation: 0 } }), y: yAxis(unitLbl(), { min: 0 }) },
+      plugins: { tooltip: { callbacks: {
+        label: (c) => ` ${c.dataset.label}: ${fmt(c.parsed.y, 1)} ${unitLbl()}`,
+        footer: (it) => { const r = rows[it[0].dataIndex]; return `Avvik: ${pct(r[1], r[2])}`; } } } },
+    },
+  });
+  legend('lgBench', [{ key: 'a', label: 'Denne siden', color: PAL.blue }, { key: 'b', label: 'Energy Institute', color: PAL.grayLight }]);
+  const table = (el, head, data) => {
+    const t = document.createElement('table'); const h = t.insertRow();
+    head.forEach(x => { const th = document.createElement('th'); th.textContent = x; h.appendChild(th); });
+    data.forEach(r => { const tr = t.insertRow(); r.forEach((v, j) => { const td = tr.insertCell(); td.textContent = v; if (j < 2 && head[1] === 'Kjøper') td.style.textAlign = 'left'; }); });
+    const w = document.getElementById(el); w.innerHTML = ''; w.appendChild(t);
+  };
+  table('tblBenchImp', ['Kjøperland', 'Denne siden', 'EI', 'Avvik'],
+    B.importers.map(r => [nm(r[0]) + (r[3] ? ' *' : ''), fmt(toU(r[1]), 1), fmt(toU(r[2]), 1), pct(r[1], r[2])]));
+  table('tblBenchPairs', ['Produsent', 'Kjøper', 'Denne siden', 'EI', 'Avvik'],
+    B.pairs.map(r => [nm(r[0]), nm(r[1]) + (r[4] ? ' *' : ''), fmt(toU(r[2]), 1), fmt(toU(r[3]), 1), pct(r[2], r[3])]));
+}
+
+// Revision log: how each month's estimate has moved as sources came in
+function renderRevisions(rev) {
+  const snaps = (rev && rev.snapshots) || [];
+  const desc = document.getElementById('revDesc'), wrap = document.getElementById('revChartWrap');
+  if (snaps.length < 2) {
+    wrap.style.display = 'none';
+    desc.textContent = `Hver ukentlige oppdatering lagrer et øyeblikksbilde av anslagene for de siste 18 månedene` +
+      (snaps.length ? ` (loggen startet ${new Date(snaps[0].date).toLocaleDateString('nb-NO')})` : '') +
+      `. Når det finnes flere, vises her hvordan anslaget for hver måned har endret seg etter hvert som tollstatistikk erstattet modellerte tall. Det viser også hvor treffsikre de første anslagene er.`;
+    return;
+  }
+  const last = snaps[snaps.length - 1].months;
+  const targets = Object.keys(last).slice(-6);
+  const COLS = [PAL.blue, PAL.orange, PAL.aqua, PAL.yellow, PAL.magenta, PAL.violet];
+  const labels = snaps.map(s => new Date(s.date).toLocaleDateString('nb-NO', { day: 'numeric', month: 'short' }));
+  const ds = targets.map((m, j) => lineDs(ymLong(m), snaps.map(s => s.months[m] ? conv(s.months[m].kt) : null), COLS[j], 2, { spanGaps: true, pointRadius: 2 }));
+  lineChart('cRev', labels, ds, { unit: unitLbl(), dec: 2, yTitle: unitLbl(),
+    title: (it) => `Anslag per ${snaps[it[0].dataIndex].date}` });
+  legend('lgRev', targets.map((m, j) => ({ key: m, label: ymLong(m), color: COLS[j], style: 'line' })));
+  desc.textContent = `Anslått total LNG-handel for de seneste månedene, slik den så ut ved hver ukentlige oppdatering. ` +
+    `Linjene flater ut etter hvert som tollstatistikk erstatter modellerte tall.`;
 }
 
 function renderMonthly() {
