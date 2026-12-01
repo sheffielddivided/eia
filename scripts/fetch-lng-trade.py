@@ -4,7 +4,7 @@ write data/lng/trade.json for lng.html.
 
 Source: UN Comtrade, HS 271111 (natural gas, liquefied), monthly, net weight.
 
-With COMTRADE_API_KEY set, the keyed API is used (/data/v1/get, 12 months per
+With COMTRADE_PRIMARY (and optionally COMTRADE_SECONDARY) set, the keyed API is used (/data/v1/get, 12 months per
 call). Without it, the public preview API is used (one month per call, max 500
 rows, slower). Raw rows are cached in data/lng/comtrade_raw.json; the last
 REFRESH_MONTHS months are refetched each run (late reporters and revisions),
@@ -38,7 +38,10 @@ import urllib.request
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-KEY = os.environ.get('COMTRADE_API_KEY', '').strip()
+# Primary/secondary subscription keys; switch to the next on 401/403/quota.
+KEYS = [k for k in (os.environ.get(n, '').strip() for n in
+        ('COMTRADE_PRIMARY', 'COMTRADE_SECONDARY', 'COMTRADE_API_KEY')) if k]
+KEY = KEYS[0] if KEYS else ''
 BASE = 'https://comtradeapi.un.org'
 HS = '271111'
 START = (2022, 1)
@@ -82,6 +85,7 @@ def ym_list():
 
 
 def get(path, params, attempt=0):
+    global KEY
     url = f'{BASE}{path}?{urllib.parse.urlencode(params)}'
     headers = {'User-Agent': 'lng-trade-fetch/1.0', 'Accept': 'application/json'}
     if KEY:
@@ -90,8 +94,18 @@ def get(path, params, attempt=0):
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
                                     timeout=180) as r:
             js = json.loads(r.read())
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
-            json.JSONDecodeError) as e:
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403) and KEY and KEYS.index(KEY) + 1 < len(KEYS):
+            KEY = KEYS[KEYS.index(KEY) + 1]
+            print(f'  HTTP {e.code}: switching to next API key', file=sys.stderr)
+            return get(path, params, attempt)
+        if attempt < 6:
+            wait = 4 * 2 ** min(attempt, 4)
+            print(f'  retry {attempt + 1} after {wait}s: {e}', file=sys.stderr)
+            time.sleep(wait)
+            return get(path, params, attempt + 1)
+        raise
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
         if attempt < 6:
             wait = 4 * 2 ** min(attempt, 4)
             print(f'  retry {attempt + 1} after {wait}s: {e}', file=sys.stderr)

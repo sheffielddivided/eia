@@ -18,4 +18,4 @@ Both run daily in `update-eia-data.yml`. ncs-production copies them (`fetch_euga
 | `data/lng/trade.json` | `scripts/fetch-lng-trade.py` | Monthly LNG flows exporter → importer (kt) from UN Comtrade, HS 271111, from 2022. Importer-reported imports are the base; gaps are filled from exporter-reported exports (mirror) and annual imports / 12. Re-exports, confidential origins, landlocked importers and pipeline gas booked as LNG are handled as described in the script docstring |
 | `data/lng/comtrade_raw.json` | same | Raw Comtrade rows cache; the last 18 months are refetched each run |
 
-Runs weekly in `update-lng-data.yml`. Uses the `COMTRADE_API_KEY` secret (free key from comtradedeveloper.un.org) if set, otherwise the slower public preview API.
+Runs weekly in `update-lng-data.yml`. Uses the `COMTRADE_PRIMARY` secret (falls back to `COMTRADE_SECONDARY` on 401/403), free keys from comtradedeveloper.un.org, if set, otherwise the slower public preview API.

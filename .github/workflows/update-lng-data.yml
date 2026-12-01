@@ -23,7 +23,8 @@ jobs:
 
       - name: UN Comtrade LNG trade (lng.html)
         env:
-          COMTRADE_API_KEY: ${{ secrets.COMTRADE_API_KEY }}
+          COMTRADE_PRIMARY: ${{ secrets.COMTRADE_PRIMARY }}
+          COMTRADE_SECONDARY: ${{ secrets.COMTRADE_SECONDARY }}
         run: python3 scripts/fetch-lng-trade.py
 
       - name: Commit if data changed
