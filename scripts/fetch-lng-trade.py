@@ -175,6 +175,11 @@ def group_by_period(rows):
     return out
 
 
+def save_raw(raw):
+    RAW.parent.mkdir(parents=True, exist_ok=True)
+    RAW.write_text(json.dumps(raw, separators=(',', ':')))
+
+
 def update_raw(raw):
     months = ym_list()
     recent = set(months[-REFRESH_MONTHS:])
@@ -193,6 +198,7 @@ def update_raw(raw):
             byp = group_by_period(rows)
             for p in chunk:
                 store[p] = compact(byp.get(p, []))
+        save_raw(raw)
 
     # Annual imports by origin, for importers missing months in a year.
     ann = raw.setdefault('A', {})
@@ -206,7 +212,9 @@ def update_raw(raw):
             except Exception as e:
                 print(f'  FAILED annual {y}: {e}', file=sys.stderr)
                 continue
-            ydata['reporters'] = sorted({r['reporterCode'] for r in tot})
+            # Only importers of some size (>= 0.1 Mt/yr) are worth a call each
+            ydata['reporters'] = sorted({r['reporterCode'] for r in tot
+                                         if (kg_of(r) or 0) >= 1e8})
         monthly = {}
         for p in [p for p in months if p.startswith(y)]:
             for r in raw['M'].get(p, []):
@@ -321,8 +329,7 @@ def main():
     print('Comtrade API:', 'keyed' if KEY else 'public preview (no key)')
     if '--build-only' not in sys.argv:
         update_raw(raw)
-        RAW.parent.mkdir(parents=True, exist_ok=True)
-        RAW.write_text(json.dumps(raw, separators=(',', ':')))
+        save_raw(raw)
     out = build(raw)
     OUT.write_text(json.dumps(out, separators=(',', ':'), ensure_ascii=False))
     last = out['months'][-1] if out['months'] else None
