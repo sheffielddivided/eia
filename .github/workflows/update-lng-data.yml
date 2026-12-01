@@ -3,12 +3,19 @@ name: Update LNG trade data
 on:
   schedule:
     - cron: '17 4 * * 1'   # weekly (Monday). Comtrade data arrives country by
-                            # country with a 2-6 month lag, so daily runs add
-                            # nothing; the last 18 months are refetched each run.
+                            # country with a 2-6 month lag, JODI around the 20th
+                            # and Comext mid-month; the last 18 months are
+                            # refetched each run.
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Override the data checks (after a deliberate method change)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   update:
@@ -21,11 +28,43 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: UN Comtrade LNG trade (lng.html)
+      # Fetches Comtrade, JODI-Gas and Eurostat Comext, builds trade.json and
+      # checks it (see check_health in the script). Exits non-zero without
+      # overwriting trade.json when the checks fail.
+      - name: LNG trade (lng.html)
         env:
           COMTRADE_PRIMARY: ${{ secrets.COMTRADE_PRIMARY }}
           COMTRADE_SECONDARY: ${{ secrets.COMTRADE_SECONDARY }}
+          LNG_FORCE: ${{ inputs.force && '1' || '0' }}
         run: python3 scripts/fetch-lng-trade.py
+
+      # Warnings (stale sources, possible new producers) are not fatal, but
+      # should be seen: open or update one issue for them.
+      - name: Report warnings
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY' > /tmp/warn.md || exit 0
+          import json, sys
+          h = json.load(open('data/lng/health.json'))
+          if not h['warnings'] and not h['errors']:
+              sys.exit(1)
+          print('Weekly LNG data run finished with warnings.\n')
+          for title in ('errors', 'warnings'):
+              if h[title]:
+                  print(f'**{title.capitalize()}**\n')
+                  print(''.join(f'- {x}\n' for x in h[title]))
+          PY
+          [ -s /tmp/warn.md ] || exit 0
+          TITLE="LNG data: warnings from the weekly update"
+          N=$(gh api "repos/${{ github.repository }}/issues?state=open&per_page=100" --jq ".[] | select(.title==\"$TITLE\") | .number" | head -1)
+          echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> /tmp/warn.md
+          if [ -n "$N" ]; then
+            gh api "repos/${{ github.repository }}/issues/$N/comments" -F body=@/tmp/warn.md > /dev/null
+          else
+            gh api "repos/${{ github.repository }}/issues" -f title="$TITLE" -F body=@/tmp/warn.md > /dev/null
+          fi
 
       - name: Commit if data changed
         run: |
@@ -34,22 +73,49 @@ jobs:
           F=data/lng/trade.json
           # updatedAt changes on every run; revert if nothing else changed
           if ! git diff --quiet -- "$F"; then
-            python3 - "$F" <<'EOF' || git checkout -- "$F"
+            python3 - "$F" <<'PY' || git checkout -- "$F"
           import json, subprocess, sys
           f = sys.argv[1]
           old = subprocess.run(['git', 'show', f'HEAD:{f}'], capture_output=True, text=True)
           if old.returncode != 0:
               sys.exit(0)
           a = json.loads(old.stdout); b = json.load(open(f))
-          a.pop('updatedAt', None); b.pop('updatedAt', None)
+          for d in (a, b):
+              d.pop('updatedAt', None)
           sys.exit(0 if a != b else 1)
-          EOF
+          PY
           fi
-          git add data/lng/
+          # health.json changes every run; commit it only along with data
+          git add data/lng/ ':!data/lng/health.json'
           if git diff --staged --quiet; then echo "No changes"; exit 0; fi
+          git add data/lng/health.json
           git commit -m "chore: update LNG trade data [skip ci]"
           for i in 1 2 3 4; do
             git pull --rebase origin main && git push && exit 0
             sleep $((i * 3))
           done
           exit 1
+
+      - name: Open issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "The weekly LNG data update failed, so lng.html was not updated."
+            echo
+            if [ -f data/lng/health.json ]; then
+              echo '```json'; cat data/lng/health.json; echo '```'
+            fi
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo "If the change is expected (e.g. a method change), re-run the workflow manually with **force** checked."
+          } > /tmp/fail.md
+          TITLE="LNG data: weekly update failed"
+          N=$(gh api "repos/${{ github.repository }}/issues?state=open&per_page=100" --jq ".[] | select(.title==\"$TITLE\") | .number" | head -1)
+          if [ -n "$N" ]; then
+            gh api "repos/${{ github.repository }}/issues/$N/comments" -F body=@/tmp/fail.md > /dev/null
+          else
+            gh api "repos/${{ github.repository }}/issues" -f title="$TITLE" -F body=@/tmp/fail.md > /dev/null
+          fi
