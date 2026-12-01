@@ -58,9 +58,6 @@
   <div class="ctl">Enhet
     <div class="seg" id="unitSeg"><button data-v="mt" class="active">Mt</button><button data-v="bcm">mrd. m³</button></div>
   </div>
-  <div class="ctl">Land
-    <div class="seg" id="topSeg"><button data-v="10">Topp 10</button><button data-v="16" class="active">Topp 16</button><button data-v="30">Alle</button></div>
-  </div>
 </div>
 
 <div id="app"><div class="loading"><div class="spinner"></div>Laster data …</div></div>
@@ -136,8 +133,14 @@ const EXP_COLOR = {
 };
 const OTHER_COLOR = PAL.gray;
 const OTHER = '__OTHER';
+const MIN_KT = 1000;   // nodes below 1 Mt in the chosen period fold into "Andre"
+// EU27 importers are shown as one buyer in the sankey
+const EU27 = new Set(['AUT', 'BEL', 'BGR', 'HRV', 'CYP', 'CZE', 'DNK', 'EST', 'FIN', 'FRA', 'DEU', 'GRC', 'HUN', 'IRL',
+  'ITA', 'LVA', 'LTU', 'LUX', 'MLT', 'NLD', 'POL', 'PRT', 'ROU', 'SVK', 'SVN', 'ESP', 'SWE']);
+NAMES.EU = 'EU';
+const buyer = (k) => EU27.has(k) ? 'EU' : k;
 
-let D, names, months, state = { m: null, span: 1, unit: 'mt', top: 16 };
+let D, names, months, state = { m: null, span: 1, unit: 'mt' };
 const nm = (k) => k === OTHER ? 'Andre' : (NAMES[k] || names[k] || k);
 const expColor = (k) => EXP_COLOR[k] || (k === 'REX' || k === 'UNK' ? PAL.grayDark : OTHER_COLOR);
 const conv = (kt) => state.unit === 'mt' ? kt / 1000 : kt / 1000 * BCM_PER_MT;
@@ -155,7 +158,6 @@ loadPage('data/lng/trade.json', (data) => {
   document.getElementById('nextM').addEventListener('click', () => step(1));
   seg('spanSeg', v => { state.span = +v; render(); });
   seg('unitSeg', v => { state.unit = v; render(); renderMonthly(); });
-  seg('topSeg', v => { state.top = +v; render(); });
   document.getElementById('csvBtn').addEventListener('click', csv);
   tableToggle();
   document.getElementById('stamp').textContent = `Sist oppdatert ${new Date(D.updatedAt).toLocaleDateString('nb-NO')}. Nyeste måned med data: ${ymLong(months[months.length - 1])}.`;
@@ -191,13 +193,11 @@ function periodFlows() {
   return { ms, flows: [...agg.values()] };
 }
 
-function topKeys(flows, side, n) {
+// Totals per node (importers grouped: EU27 -> EU); keep nodes >= MIN_KT
+function nodeKeys(flows, side) {
   const t = new Map();
-  flows.forEach(f => t.set(f[side], (t.get(f[side]) || 0) + f.kt));
-  const sorted = [...t.entries()].sort((a, b) => b[1] - a[1]);
-  const named = sorted.filter(([k]) => !(side === 'e' && (k === 'REX' || k === 'UNK')));
-  const keep = new Set(named.slice(0, n).map(x => x[0]));
-  if (side === 'e') { keep.add('REX'); keep.add('UNK'); }
+  flows.forEach(f => { const k = side === 'i' ? buyer(f.i) : f.e; t.set(k, (t.get(k) || 0) + f.kt); });
+  const keep = new Set([...t.entries()].filter(([, v]) => v >= MIN_KT).map(([k]) => k));
   return { keep, totals: t };
 }
 
@@ -207,14 +207,13 @@ function render() {
   document.getElementById('prevM').disabled = i <= 0;
   document.getElementById('nextM').disabled = i >= months.length - 1;
   const { ms, flows } = periodFlows();
-  const narrow = document.getElementById('sankey').clientWidth < 600;
-  const n = narrow ? Math.min(state.top, 10) : state.top;
-  const E = topKeys(flows, 'e', n), I = topKeys(flows, 'i', n);
+  const E = nodeKeys(flows, 'e'), I = nodeKeys(flows, 'i');
 
-  // Fold small countries into "Andre"
+  // Group EU, fold nodes below 1 Mt into "Andre"
   const agg = new Map();
   flows.forEach(f => {
-    const e = E.keep.has(f.e) ? f.e : OTHER, im = I.keep.has(f.i) ? f.i : OTHER;
+    const b = buyer(f.i);
+    const e = E.keep.has(f.e) ? f.e : OTHER, im = I.keep.has(b) ? b : OTHER;
     const k = e + '|' + im; const o = agg.get(k) || { e, i: im, kt: 0, est: 0 };
     o.kt += f.kt; o.est += f.est; agg.set(k, o);
   });
@@ -223,7 +222,7 @@ function render() {
 
   const per = ms.length > 1 ? `${ymLong(ms[0])}–${ymLong(ms[ms.length - 1])}` : ymLong(ms[0]);
   document.getElementById('sankeyTitle').textContent = `Fra produsent til kjøper, ${per}`;
-  document.getElementById('sankeyDesc').textContent = `Bredden på hver strøm er volumet i ${unitLbl()}. Pek på en strøm eller et land for detaljer. Land utenom de ${n} største på hver side er slått sammen til «Andre».`;
+  document.getElementById('sankeyDesc').textContent = `Bredden på hver strøm er volumet i ${unitLbl()}. Pek på en strøm eller et land for detaljer. EU-landene er slått sammen til én kjøper, og land under ${fmt(conv(MIN_KT), state.unit === 'mt' ? 0 : 2)} ${unitLbl()} i perioden er slått sammen til «Andre» på begge sider.`;
   const cov = Math.min(...ms.map(coverage));
   document.getElementById('sankeyWarn').textContent = cov < 0.85
     ? `Merk: ${per} er foreløpig. Registrert volum er ${fmt(cov * 100, 0)} % av normalt nivå fordi flere importland ennå ikke har rapportert.` : '';
