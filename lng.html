@@ -45,7 +45,7 @@
 </nav>
 <header>
   <h1>Verdens LNG-handel</h1>
-  <p class="subtitle">Månedlig handel med flytende naturgass fra produsentland til kjøperland, bygget fra tollstatistikk i UN Comtrade. Data kommer med 2–6 måneders forsinkelse, og de siste månedene fylles gradvis inn.</p>
+  <p class="subtitle">Månedlig handel med flytende naturgass fra produsentland til kjøperland, bygget fra tollstatistikk i UN Comtrade og komplettert med månedlige LNG-totaler fra JODI-Gas. De siste 2–3 månedene er foreløpige og fylles gradvis inn.</p>
 </header>
 
 <div class="toolbar">
@@ -70,7 +70,7 @@
     <p class="card-desc" id="sankeyDesc"></p>
     <div class="warn" id="sankeyWarn"></div>
     <div class="sankey-wrap" id="sankey"></div>
-    <div class="keyrow"><span><i></i>Rapportert av importlandet</span><span><i class="est"></i>Speilet fra eksportlandet eller anslått fra årstall</span></div>
+    <div class="keyrow"><span><i></i>Rapportert av importlandet</span><span><i class="est"></i>Speilet fra eksportlandet, anslått fra årstall eller modellert fra JODI-totaler</span></div>
     <button class="tbl-toggle" data-t="tblFlows">Vis tabell</button>
     <button class="tbl-toggle" id="csvBtn">Last ned CSV</button>
     <div class="tbl-wrap" id="tblFlows"></div>
@@ -79,7 +79,7 @@
   <div class="section-gap"></div>
   <div class="card">
     <div class="card-head"><h2>Eksport per måned etter produsentland</h2></div>
-    <p class="card-desc">Sum av alle registrerte strømmer per måned. Klikk på en søyle for å vise måneden over. Det skraverte feltet «Foreløpig» og bleke søyler betyr at dekningen er lav: store importland har ennå ikke rapportert, så fallet er i hovedsak manglende data, ikke lavere handel.</p>
+    <p class="card-desc">Sum av alle registrerte strømmer per måned. Klikk på en søyle for å vise måneden over. Det skraverte feltet «Foreløpig» og bleke søyler betyr at store kjøperland ennå ikke har data for måneden, så et fall der er i hovedsak manglende data, ikke lavere handel.</p>
     <div class="chart-wrapper"><canvas id="cMonthly"></canvas></div>
     <div class="legend" id="lgMonthly"></div>
   </div>
@@ -96,13 +96,16 @@
   <div id="stamp"></div>
   <h3>Kilde</h3>
   <ul>
-    <li><a href="https://comtradeplus.un.org" target="_blank" rel="noopener">UN Comtrade</a>, varenummer HS 271111 (naturgass, flytende), månedlig nettovekt. Oppdateres automatisk hver uke.</li>
+    <li><a href="https://comtradeplus.un.org" target="_blank" rel="noopener">UN Comtrade</a>, varenummer HS 271111 (naturgass, flytende), månedlig nettovekt, fordelt på handelspartner.</li>
+    <li><a href="https://www.jodidata.org/gas" target="_blank" rel="noopener">JODI-Gas</a> (IEA, OPEC m.fl.), månedlig total LNG-import og -eksport per land, uten fordeling på handelspartner.</li>
+    <li>Begge oppdateres automatisk hver uke.</li>
   </ul>
   <h3>Metode</h3>
   <ul>
     <li><b>Importlandenes tall er grunnlaget.</b> De fleste store eksportørene (Qatar, Russland, Algerie m.fl.) rapporterer ikke månedlig, og Australia og Oman holder mottakerland hemmelig. Strømmene bygges derfor fra hva hvert kjøperland oppgir å ha importert, fordelt på opprinnelsesland.</li>
     <li><b>Hull fylles i to trinn</b> (vist stiplet): For kjøperland som ikke har rapportert en måned, brukes det eksportland som rapporterer (USA, Malaysia, Indonesia, Peru m.fl.) oppgir å ha sendt dit. Kjøperland som bare rapporterer årstall (blant annet Kina fra 2025), får årstallet per opprinnelsesland delt på 12, men bare for år der årstallet finnes. Det fremskrives ingenting.</li>
-    <li><b>Kjente hull:</b> Taiwan og Kina (fra 2025) rapporterer bare årstall, som kommer med over ett års forsinkelse. Inntil årstallet finnes, fanges de bare opp via eksportland som rapporterer, så de er sterkt undervurdert i de siste månedene. Laster fra Qatar og Australia til land som ikke rapporterer, mangler helt. Totalen ligger derfor under bransjetall (GIIGNL/IGU, rundt 430 Mt i 2025).</li>
+    <li><b>JODI-totaler som ramme</b> (vist stiplet): Der et kjøperlands totale LNG-import i JODI er større enn det Comtrade-tallene over gir, fordeles differansen på produsentland etter landets leverandørmiks de siste 12 månedene. Samtidig kan ingen produsent få mer enn sin egen JODI-eksport minus det som allerede er fordelt. Det er slik Hormuz-stengningen slår igjennom: Kina «får» lite fra Qatar etter mars 2026 fordi Qatars totale eksport er lav. Russland, Oman, Papua Ny-Guinea, Emiratene og Angola rapporterer ikke til JODI og har derfor ikke noe tak. Det som ikke kan plasseres, havner i «Ukjent opprinnelse». JODI oppgis i tonn, TJ eller m³. Tallene regnes om (1 Mt = 54,4 PJ = 1,36 mrd. m³) og kalibreres per land mot Comtrade i måneder der landet selv har rapportert. Qatars m³-tall ligger for eksempel rundt 20 % høyt.</li>
+    <li><b>Kjente hull:</b> Land som verken rapporterer månedlig til Comtrade eller til JODI (blant annet Pakistan, Bangladesh og Vietnam, og India etter mars 2026), dekkes bare av eksportland som rapporterer. Med JODI ligger årstotalen på 400–420 Mt, nær bransjetallene (GIIGNL/IGU, rundt 430 Mt i 2025). Fordelingen på leverandør er modellert for en større del av de siste månedene.</li>
     <li><b>Rensing:</b> Bare land med flytende-gass-anlegg regnes som produsenter. Annen opprinnelse er re-eksport fra importterminaler (f.eks. Belgia, Spania, Singapore). Den holdes utenfor, fordi lasten allerede er telt som import hos første kjøper. Hemmeligholdt opprinnelse vises som «Ukjent opprinnelse». Land uten kyst er holdt utenfor, og kjente tilfeller av rørgass ført som LNG er fjernet (Israel→Egypt/Jordan, Mozambique→Sør-Afrika, Algerie→Tunisia, USA→Mexico).</li>
     <li>Omregning: 1 Mt LNG ≈ 1,36 mrd. m³ naturgass (Energy Institute).</li>
   </ul>
@@ -165,36 +168,16 @@ loadPage('data/lng/trade.json', (data) => {
   render(); renderMonthly();
 });
 
-const COV_OK = 0.85;
 const monthTotal = (m) => sum((D.flows[m] || []).map(f => f[2]));
-// Coverage: month total vs the median of the 12 months before it
-function coverage(m) {
-  const i = months.indexOf(m);
-  const prev = months.slice(Math.max(0, i - 12), i).map(monthTotal).sort((a, b) => a - b);
-  if (prev.length < 6) return 1;
-  return monthTotal(m) / prev[Math.floor(prev.length / 2)];
-}
+// Preliminary: large buyers with no data of their own yet (set in the build)
+const isPrelim = (m) => !!(D.meta[m] || {}).prelim;
 function defaultMonth() {
-  for (let i = months.length - 1; i >= 0; i--) if (coverage(months[i]) >= COV_OK) return months[i];
+  for (let i = months.length - 1; i >= 0; i--) if (!isPrelim(months[i])) return months[i];
   return months[months.length - 1];
 }
-// Large buyers (>= 0.5 Mt/month normally) whose volume in the period is under
-// half their median of the 12 months before it
 function missingBuyers(ms) {
-  const i0 = months.indexOf(ms[0]);
-  const base = months.slice(Math.max(0, i0 - 12), i0);
-  if (base.length < 6) return [];
-  const byBuyer = (m) => { const t = new Map(); (D.flows[m] || []).forEach(f => t.set(f[1], (t.get(f[1]) || 0) + f[2])); return t; };
-  const baseMaps = base.map(byBuyer), cur = ms.map(byBuyer);
-  const keys = new Set(baseMaps.flatMap(t => [...t.keys()]));
-  const out = [];
-  keys.forEach(k => {
-    const v = baseMaps.map(t => t.get(k) || 0).sort((a, b) => a - b);
-    const med = v[Math.floor(v.length / 2)];
-    const now = sum(cur.map(t => t.get(k) || 0)) / ms.length;
-    if (med >= 500 && now < med / 2) out.push([k, med]);
-  });
-  return out.sort((a, b) => b[1] - a[1]).map(([k]) => nm(k));
+  const set = new Set(ms.flatMap(m => (D.meta[m] || {}).missing || []));
+  return [...set].map(nm);
 }
 
 function step(d) {
@@ -243,12 +226,11 @@ function render() {
   const per = ms.length > 1 ? `${ymLong(ms[0])}–${ymLong(ms[ms.length - 1])}` : ymLong(ms[0]);
   document.getElementById('sankeyTitle').textContent = `Fra produsent til kjøper, ${per}`;
   document.getElementById('sankeyDesc').textContent = `Bredden på hver strøm er volumet i ${unitLbl()}. Pek på en strøm eller et land for detaljer. EU-landene er slått sammen til én kjøper, og land under ${fmt(conv(MIN_KT), state.unit === 'mt' ? 0 : 2)} ${unitLbl()} i perioden er slått sammen til «Andre» på begge sider.`;
-  const cov = Math.min(...ms.map(coverage));
   const miss = missingBuyers(ms);
-  document.getElementById('sankeyWarn').textContent = cov < COV_OK
-    ? `Merk: ${per} er foreløpig. Registrert volum er ${fmt(cov * 100, 0)} % av normalt nivå fordi flere importland ennå ikke har rapportert` +
-      (miss.length ? `. Mangler helt eller delvis: ${miss.join(', ')}.` : '.')
-    : miss.length ? `Mangler helt eller delvis: ${miss.join(', ')}.` : '';
+  const share = Math.max(...ms.map(m => (D.meta[m] || {}).missingShare || 0));
+  document.getElementById('sankeyWarn').textContent = ms.some(isPrelim)
+    ? `Merk: ${per} er foreløpig. Store kjøpere har ennå ikke data (normalt rundt ${fmt(share * 100, 0)} % av volumet): ${miss.join(', ')}.`
+    : miss.length ? `Ingen data ennå for ${miss.join(', ')}; strømmer dit kommer bare fra eksportland som rapporterer.` : '';
 
   kpis(total, estKt, E.totals, I.totals, ms);
   drawSankey(links, E.totals, I.totals);
@@ -260,7 +242,7 @@ function kpis(total, estKt, ET, IT, ms) {
   const [ek, ev] = top(ET, ['REX', 'UNK']), [ik, iv] = top(IT, []);
   // Same period one year earlier
   const prevMs = ms.map(m => `${+m.slice(0, 4) - 1}${m.slice(4)}`);
-  const complete = (list) => list.every(m => D.flows[m] && coverage(m) >= COV_OK);
+  const complete = (list) => list.every(m => D.flows[m] && !isPrelim(m));
   const prelim = !complete(ms);
   const prevTot = !prelim && complete(prevMs) ? sum(prevMs.map(monthTotal)) : null;
   const yoy = prevTot ? (total / prevTot - 1) * 100 : null;
@@ -272,7 +254,7 @@ function kpis(total, estKt, ET, IT, ms) {
       <div class="sub"><b>${fmt(ev / total * 100, 0)} %</b> av volumet</div></div>
     <div class="kpi"><div class="lbl">Største kjøper</div><div class="val" style="font-size:1.2rem">${nm(ik)}</div>
       <div class="sub"><b>${fmt(iv / total * 100, 0)} %</b> av volumet</div></div>
-    <div class="kpi"><div class="lbl">Anslått / speilet</div><div class="val">${fmt(estKt / total * 100, 0)}<small>%</small></div>
+    <div class="kpi"><div class="lbl">Anslått / modellert</div><div class="val">${fmt(estKt / total * 100, 0)}<small>%</small></div>
       <div class="sub">ikke rapportert av importlandet</div></div>`;
 }
 
@@ -319,7 +301,7 @@ function drawSankey(links, ET, IT) {
       wrap.classList.add('hl'); svg.selectAll('.lnk').classed('on', x => x === d);
       const share = d.est / d.value;
       showTip(ev, `<b>${val(d.value)}</b><br>${esc(nm(d.e))} → ${esc(nm(d.i))}` +
-        (share > 0.01 ? `<br><span class="m">${fmt(share * 100, 0)} % speilet/anslått</span>` : ''));
+        (share > 0.01 ? `<br><span class="m">${fmt(share * 100, 0)} % speilet, anslått eller modellert</span>` : ''));
     })
     .on('pointerleave', hideTip);
 
@@ -357,7 +339,7 @@ function table(flows, total) {
   ['Produsent', 'Kjøper', unitLbl(), 'Andel', 'Kilde'].forEach(h => { const th = document.createElement('th'); th.textContent = h; head.appendChild(th); });
   rows.forEach(f => {
     const tr = tbl.insertRow();
-    [nm(f.e), nm(f.i), fmt(conv(f.kt), 3), fmt(f.kt / total * 100, 1) + ' %', f.est / f.kt > 0.5 ? 'speilet/anslått' : 'importland']
+    [nm(f.e), nm(f.i), fmt(conv(f.kt), 3), fmt(f.kt / total * 100, 1) + ' %', f.est / f.kt > 0.5 ? 'speilet/anslått/modellert' : 'importland']
       .forEach((v, j) => { const td = tr.insertCell(); td.textContent = v; if (j === 1) td.style.textAlign = 'left'; });
   });
   el.innerHTML = ''; el.appendChild(tbl);
@@ -365,7 +347,7 @@ function table(flows, total) {
 
 function csv() {
   const rows = [];
-  months.forEach(m => D.flows[m].forEach(([e, i, kt, f]) => rows.push([m, e, nm(e), i, nm(i), String(kt).replace('.', ','), ['importland', 'eksportland', 'årstall/12'][f]])));
+  months.forEach(m => D.flows[m].forEach(([e, i, kt, f]) => rows.push([m, e, nm(e), i, nm(i), String(kt).replace('.', ','), ['importland', 'eksportland', 'årstall/12 eller korrigert', 'modellert (JODI)'][f]])));
   downloadCsv('lng-handel.csv', ['maaned', 'produsent_kode', 'produsent', 'kjoper_kode', 'kjoper', 'kt', 'kilde'], rows);
 }
 
@@ -380,17 +362,21 @@ function stackedBy(side, canvas, legendId, fixed) {
     .concat([{ key: OTHER, label: 'Andre', color: PAL.gray }]);
   const ks = new Set(keys);
   const val = (s) => months.map(m => conv(sum(D.flows[m].filter(f => s.key === OTHER ? !ks.has(f[side]) : f[side] === s.key).map(f => f[2]))));
-  const est = months.map(m => coverage(m) < COV_OK);
+  const est = months.map(isPrelim);
   let first = months.length;
   while (first > 0 && est[first - 1]) first--;
-  const annotations = first < months.length ? { prelim: {
-    type: 'box', xMin: first - 0.5, xMax: months.length - 0.5, backgroundColor: 'rgba(210,153,34,.07)', borderWidth: 0,
-    label: { display: true, content: 'Foreløpig', position: { x: 'center', y: 'start' }, color: '#d29922', font: { size: 11, weight: '500' } },
-  } } : {};
+  const annotations = first < months.length ? {
+    prelim: { type: 'box', xMin: first - 0.5, xMax: months.length - 0.5, backgroundColor: 'rgba(210,153,34,.09)', borderWidth: 0 },
+    prelimLbl: { type: 'label', xValue: first - 0.5, yValue: (ctx) => ctx.chart.scales.y.max, position: { x: 'end', y: 'start' },
+      content: 'Foreløpig →', color: '#d29922', font: { size: 11, weight: '500' }, xAdjust: -4 },
+  } : {};
   const ch = stackedBars(canvas, months.map(ymLabel), series, val, {
     est, annotations, unit: unitLbl(), dec: 2, yTitle: unitLbl(),
     title: (it) => ymLong(months[it[0].dataIndex]) + (est[it[0].dataIndex] ? ' (foreløpig)' : ''),
-    footer: (it) => `Totalt: ${fmt(conv(monthTotal(months[it[0].dataIndex])), 2)} ${unitLbl()}`,
+    footer: (it) => {
+      const m = months[it[0].dataIndex], mod = (D.meta[m] || {}).modelledKt || 0;
+      return `Totalt: ${fmt(conv(monthTotal(m)), 2)} ${unitLbl()}` + (mod ? `\nherav modellert fra JODI: ${fmt(conv(mod), 2)} ${unitLbl()}` : '');
+    },
   });
   ch.options.onClick = (e, els) => { if (els.length) { state.m = months[els[0].index]; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); } };
   ch.update();
