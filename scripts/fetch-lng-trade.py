@@ -32,7 +32,7 @@ How flows are put together, per month:
      are uncapped; what cannot be placed goes to 'UNK'. Exporter totals are
      only used as caps, never to add volume.
 Each flow carries a flag (0 = importer, 1 = exporter mirror, 2 = annual / 12
-or outlier-corrected, 3 = modelled from JODI totals).
+3 = modelled from JODI totals).
 
 Checks (see check_health): the run fails, without overwriting trade.json,
 when many Comtrade calls fail, when older months change more than expected,
@@ -77,6 +77,10 @@ OUT = ROOT / 'data' / 'lng' / 'trade.json'
 JODI_RAW = ROOT / 'data' / 'lng' / 'jodi_raw.json'
 COMEXT_RAW = ROOT / 'data' / 'lng' / 'comext_raw.json'
 HEALTH = ROOT / 'data' / 'lng' / 'health.json'
+EI_BENCH = ROOT / 'data' / 'lng' / 'benchmark_ei.json'     # scripts/parse-ei-lng-matrix.py
+REVISIONS = ROOT / 'data' / 'lng' / 'revisions.json'
+REV_MONTHS = 18       # months tracked in each snapshot
+REV_KEEP = 156        # snapshots kept (about three years of weekly runs)
 COMEXT = 'https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data/DS-045409'
 EU27_ISO2 = {'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR', 'HR',
              'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK'}
@@ -89,6 +93,7 @@ KT_PER = {'KTONS': 1.0, 'TJ': 1 / 54.4, 'M3': 1 / 1.36}
 # Calibration: JODI totals are scaled to Comtrade where both are solid
 CAL_IMP = (0.8, 1.25)       # clamp for importer factors
 CAL_EXP = (0.6, 1.25)       # clamp for exporter factors (caps only)
+BCM_PER_MT = 1.36
 COV_REF = 0.85              # share of an exporter's cargoes the importer side
                             # catches in reference years (2022-2024)
 
@@ -381,7 +386,7 @@ def balance(need, seed, caps, iters=60):
     return {(e, i): v for i in A for e, v in A[i].items() if v > 0}
 
 
-def model_jodi(by_month, meta, jodi, iso2to3):
+def model_jodi(by_month, meta, jodi, iso2to3, ei=None):
     """Step 4: fill importer gaps from JODI totals. Returns the modelled
     additions per month, {m: {(e, i): kg}}, kept apart from the reported
     flows so they can be shown separately (flag 3)."""
@@ -397,6 +402,32 @@ def model_jodi(by_month, meta, jodi, iso2to3):
                 if kg is not None:
                     J.setdefault((fl, c3), {})[per] = kg
     keys = list(by_month)
+
+    # Importers known only from annual data (/12, flag 2): give the year the
+    # monthly shape of their JODI imports, keeping the Comtrade annual level.
+    # (A flat /12 plus top-ups in high months only would overshoot the year.)
+    shaped = set()
+    for (fl, c), series in J.items():
+        if fl != 'IMPLNG':
+            continue
+        for y in sorted({m[:4] for m in keys}):
+            ms = [m for m in keys if m[:4] == y and any(
+                i == c and f == 2 for (e, i), (v, f) in by_month[m].items())]
+            if not ms or any(m not in series for m in ms) or not sum(series[m] for m in ms):
+                continue
+            f2 = {m: sum(v for (e, i), (v, f) in by_month[m].items() if i == c and f == 2) for m in ms}
+            f1 = {m: sum(v for (e, i), (v, f) in by_month[m].items() if i == c and f == 1) for m in ms}
+            level = sum(f2.values()) + sum(f1.values())
+            jy = sum(series[m] for m in ms)
+            for m in ms:
+                target = level * series[m] / jy
+                k = max(0.0, target - f1[m]) / f2[m] if f2[m] else 1.0
+                fl_m = by_month[m]
+                for key, (v, f) in list(fl_m.items()):
+                    if key[1] == c and f == 2:
+                        fl_m[key] = (v * k, 2)
+                shaped.add((c, m))
+
     imp = {m: {} for m in keys}
     self_rep = {m: {} for m in keys}
     exp = {m: {} for m in keys}
@@ -419,21 +450,41 @@ def model_jodi(by_month, meta, jodi, iso2to3):
               and self_rep[m].get(c, 0) >= 0.9 * imp[m].get(c, 1e-9)][-24:]
         if len(ms) >= 6:
             k_imp[c] = clamp(sum(imp[m][c] for m in ms) / sum(series[m] for m in ms), CAL_IMP)
-    # Exporter factors: reference years, corrected for importer-side coverage
+    # Exporter factors: against the Energy Institute's annual LNG exports for
+    # full years before the benchmark year (so that year stays independent);
+    # otherwise against what importers report, corrected for coverage.
     k_exp = {}
+    ei_exp = (ei or {}).get('exportsByYear', {})
+    ei_year = (ei or {}).get('year', 0)
     for (fl, c), series in J.items():
         if fl != 'EXPLNG':
             continue
+        ys = [y for y in sorted({m[:4] for m in keys}) if int(y) < ei_year
+              and ei_exp.get(c, {}).get(y) and all(f'{y}-{mm:02d}' in series for mm in range(1, 13))]
+        if ys:
+            ei_kg = sum(ei_exp[c][y] / BCM_PER_MT * 1e9 for y in ys)
+            j_kg = sum(series[f'{y}-{mm:02d}'] for y in ys for mm in range(1, 13))
+            if j_kg:
+                k_exp[c] = clamp(ei_kg / j_kg, CAL_EXP)
+                continue
         ms = [m for m in keys if m < '2025' and m in series and series[m] > 0]
         if len(ms) >= 12:
             k_exp[c] = clamp(sum(exp[m].get(c, 0) for m in ms)
                              / sum(series[m] for m in ms) / COV_REF, CAL_EXP)
+    # Importers' origin mix per the EI matrix, for importers without own data
+    ei_mix = {}
+    for i, row in (ei or {}).get('imports', {}).items():
+        mix = {e: v for e, v in row.items() if not e.startswith(('_', 'OTHER'))}
+        t = sum(mix.values())
+        if t:
+            ei_mix[i] = {e: v / t for e, v in mix.items()}
+    ei_seeded = set()
 
     for j, m in enumerate(keys):
         flows = by_month[m]
         need = {}
         for (fl, c), series in J.items():
-            if fl == 'IMPLNG' and m in series:
+            if fl == 'IMPLNG' and m in series and (c, m) not in shaped:
                 g = series[m] * k_imp.get(c, 1.0) - imp[m].get(c, 0.0)
                 if g > max(2e7, 0.05 * series[m]):
                     need[c] = g
@@ -443,25 +494,40 @@ def model_jodi(by_month, meta, jodi, iso2to3):
         for (fl, c), series in J.items():
             if fl == 'EXPLNG' and m in series:
                 caps[c] = max(0.0, series[m] * k_exp.get(c, 1.0) - exp[m].get(c, 0.0))
-        # Seed: each importer's origin mix over the 12 months up to m
-        # (own reports, mirror and annual data; not modelled flows)
+        # Seed: each importer's origin mix from origin-complete sources only,
+        # its own reports and annual data (flags 0 and 2). Mirror flows only
+        # exist for exporters that report (USA, Malaysia, ...), so they would
+        # under-weight Qatar, Russia, Algeria etc. Last 12 months, else the
+        # whole history up to m, else this month's world mix.
         world = {}
         for (e, i), (v, f) in flows.items():
-            if e != 'UNK':
+            if e != 'UNK' and f in (0, 2):
                 world[e] = world.get(e, 0.0) + v
         seed = {}
         for c in need:
             mix = {}
-            for mm in keys[max(0, j - 11):j + 1]:
-                for (e, i), (v, f) in by_month[mm].items():
-                    if i == c and e != 'UNK' and f != 3:
-                        mix[e] = mix.get(e, 0.0) + v
+            jimp = J.get(('IMPLNG', c), {})
+            for span in (keys[max(0, j - 11):j + 1], keys[:j + 1]):
+                mix = {}
+                for mm in span:
+                    for (e, i), (v, f) in by_month[mm].items():
+                        if i == c and e != 'UNK' and f in (0, 2):
+                            mix[e] = mix.get(e, 0.0) + v
+                # only a mix that covers at least half of what the importer
+                # took in (per JODI) over the span is representative
+                jtot = sum(jimp.get(mm, 0.0) for mm in span)
+                if mix and sum(mix.values()) >= 0.5 * jtot:
+                    break
+                mix = {}
+            if not mix and c in ei_mix:
+                mix = ei_mix[c]
+                ei_seeded.add((c, m[:4]))
             mix = mix or world
             t = sum(mix.values())
             seed[c] = {e: v / t for e, v in mix.items()} if t else {'UNK': 1.0}
         mod[m] = balance(need, seed, caps)
         meta[m]['modelledKt'] = round(sum(mod[m].values()) / 1e6)
-    return k_imp, k_exp, mod
+    return k_imp, k_exp, mod, ei_seeded
 
 
 def mark_missing(by_month, meta, jodi_imp, annual_imp, min_kg=1e9, prelim_share=0.10):
@@ -497,6 +563,50 @@ def mark_missing(by_month, meta, jodi_imp, annual_imp, min_kg=1e9, prelim_share=
         meta[m]['prelim'] = share > prelim_share
 
 
+def benchmark(flows_out, ei, ei_seeded):
+    """Compare the benchmark year's flows with the Energy Institute matrix
+    (bcm). Importers whose modelled flows used the EI mix as input are left
+    out of the error figures, so the comparison stays independent."""
+    if not ei:
+        return None
+    y = str(ei['year'])
+    ms = [m for m in flows_out if m.startswith(y)]
+    if len(ms) < 12:
+        return None
+    k = BCM_PER_MT / 1e3                     # kt -> bcm
+    ex, im, pair = {}, {}, {}
+    for m in ms:
+        for e, i, kt, f in flows_out[m]:
+            ex[e] = ex.get(e, 0) + kt * k
+            im[i] = im.get(i, 0) + kt * k
+            pair[(e, i)] = pair.get((e, i), 0) + kt * k
+    seeded = sorted(c for c, yy in ei_seeded if yy == y)
+    rnd = lambda v: round(v, 1)
+    exp_rows = [[c, rnd(ex.get(c, 0)), v] for c, v in ei['exportTotals'].items()
+                if not c.startswith(('_', 'OTHER'))]
+    imp_rows = [[c, rnd(im.get(c, 0)), r['_total'], c in seeded] for c, r in ei['imports'].items()
+                if not c.startswith(('OTHER', 'REST'))]
+    pairs = sorted(([e, i, rnd(pair.get((e, i), 0)), v, i in seeded]
+                    for i, r in ei['imports'].items() if not i.startswith(('OTHER', 'REST'))
+                    for e, v in r.items() if not e.startswith(('_', 'OTHER'))),
+                   key=lambda x: -x[3])
+
+    def err(rows, ours, theirs, skip=None):
+        rows = [r for r in rows if not (skip is not None and r[skip])]
+        den = sum(r[theirs] for r in rows)
+        return round(sum(abs(r[ours] - r[theirs]) for r in rows) / den * 100, 1) if den else None
+    return {
+        'year': int(y), 'source': ei['source'], 'unit': 'bcm',
+        'world': [rnd(sum(ex.values())), ei['exportTotals']['_total']],
+        'error': {'exporters': err(exp_rows, 1, 2), 'importers': err(imp_rows, 1, 2, 3),
+                  'pairs': err(pairs, 2, 3, 4)},
+        'eiSeeded': seeded,
+        'exporters': sorted(exp_rows, key=lambda r: -r[2]),
+        'importers': sorted(imp_rows, key=lambda r: -r[2]),
+        'pairs': pairs[:30],
+    }
+
+
 def load_ref():
     url = f'{BASE}/files/v1/app/reference/partnerAreas.json'
     with urllib.request.urlopen(urllib.request.Request(
@@ -510,7 +620,7 @@ def load_ref():
 def fix_outliers(by_month, window=6, ratio=2.5, min_excess=3e8):
     """Scale down an importer's month when its total is > ratio x the median of
     the surrounding months and > 2x their maximum (one-off customs bookings, e.g. the Netherlands in
-    July 2024). Scaled flows are flagged as estimates (2)."""
+    July 2024). Scaled flows keep their source flag."""
     keys = list(by_month)
     tot = {}
     for m, flows in by_month.items():
@@ -538,10 +648,10 @@ def fix_outliers(by_month, window=6, ratio=2.5, min_excess=3e8):
                 fl = by_month[m]
                 for k, (v, f) in list(fl.items()):
                     if k[1] == i:
-                        fl[k] = (v * f_scale, 2)
+                        fl[k] = (v * f_scale, f)   # keep the source flag
 
 
-def build(raw, jodi=None, comext=None):
+def build(raw, jodi=None, comext=None, ei=None):
     ref = load_ref()
     iso = {c: v[0] for c, v in ref.items()}
     iso[TAIWAN] = 'TWN'
@@ -641,11 +751,11 @@ def build(raw, jodi=None, comext=None):
                                                  if r not in LANDLOCKED and r != 97])}
 
     fix_outliers(by_month)
-    mod = {}
+    mod, ei_seeded = {}, set()
     if jodi:
         iso2to3 = {c2: iso[c] for c2, c in iso2_m49.items() if iso.get(c)}
         iso2to3['TW'] = 'TWN'
-        k_imp, k_exp, mod = model_jodi(by_month, meta, jodi, iso2to3)
+        k_imp, k_exp, mod, ei_seeded = model_jodi(by_month, meta, jodi, iso2to3, ei)
         jodi_imp = {iso2to3[c2]: set(f.get('IMPLNG', {})) for c2, f in jodi.items()
                     if c2 in iso2to3}
         print('  JODI factors, importers:', {k: round(v, 2) for k, v in sorted(k_imp.items())})
@@ -669,6 +779,7 @@ def build(raw, jodi=None, comext=None):
             names.setdefault(e, None)
             names.setdefault(i, None)
 
+    bench = benchmark(flows_out, ei, ei_seeded)
     code_of = {v: c for c, v in iso.items() if v}
     for k in names:
         names[k] = ref.get(code_of.get(k), ('', k))[1]
@@ -680,6 +791,7 @@ def build(raw, jodi=None, comext=None):
         'names_en': names,
         'meta': meta,
         'flows': flows_out,
+        'benchmark': bench,
     }
 
 
@@ -762,10 +874,41 @@ def check_health(old, new):
     return fatal
 
 
+def snapshot(out):
+    """Per month (last REV_MONTHS): total and the part from each source (kt),
+    plus totals per exporter and importer, for the revision log."""
+    snap = {}
+    for m in out['months'][-REV_MONTHS:]:
+        by_flag, ex, im = [0.0] * 4, {}, {}
+        for e, i, kt, f in out['flows'][m]:
+            by_flag[f] += kt
+            ex[e] = ex.get(e, 0) + kt
+            im[i] = im.get(i, 0) + kt
+        top = lambda d: {k: round(v) for k, v in sorted(d.items(), key=lambda x: -x[1])[:12]}
+        snap[m] = {'kt': round(sum(by_flag)), 'byFlag': [round(v) for v in by_flag],
+                   'prelim': bool(out['meta'].get(m, {}).get('prelim')),
+                   'exporters': top(ex), 'importers': top(im)}
+    return snap
+
+
+def log_revision(out):
+    """Append today's snapshot to revisions.json when it differs from the last."""
+    rev = json.loads(REVISIONS.read_text()) if REVISIONS.exists() else {'snapshots': []}
+    snap = snapshot(out)
+    last = rev['snapshots'][-1]['months'] if rev['snapshots'] else None
+    if snap != last:
+        rev['snapshots'].append({'date': out['updatedAt'][:10], 'months': snap})
+        rev['snapshots'] = rev['snapshots'][-REV_KEEP:]
+        REVISIONS.write_text(json.dumps(rev, separators=(',', ':'), ensure_ascii=False))
+        print(f'Revision log: snapshot {out["updatedAt"][:10]} added '
+              f'({len(rev["snapshots"])} in total)')
+
+
 def main():
     raw = json.loads(RAW.read_text()) if RAW.exists() else {}
     jodi = json.loads(JODI_RAW.read_text()) if JODI_RAW.exists() else None
     comext = json.loads(COMEXT_RAW.read_text()) if COMEXT_RAW.exists() else {}
+    ei = json.loads(EI_BENCH.read_text()) if EI_BENCH.exists() else None
     print('Comtrade API:', 'keyed' if KEY else 'public preview (no key)')
     if '--build-only' not in sys.argv:
         update_raw(raw)
@@ -783,7 +926,7 @@ def main():
             print(f'  FAILED Comext (using cache): {e}', file=sys.stderr)
             LOG['warnings'].append(f'Comext fetch failed, using cached data: {e}')
 
-    out = build(raw, jodi, comext)
+    out = build(raw, jodi, comext, ei)
 
     # Source freshness
     today = date.today()
@@ -797,6 +940,13 @@ def main():
         LOG['sources'][name] = per
         if not per or age(per) > limit:
             LOG['warnings'].append(f'{name} looks stale: latest month {per}')
+    b = out.get('benchmark')
+    if b and b['error']['pairs'] and b['error']['pairs'] > 20:
+        LOG['warnings'].append(f'Trade pairs deviate {b["error"]["pairs"]} % from the '
+                               f'Energy Institute matrix for {b["year"]}')
+    if ei and today.year - ei['year'] >= 2 and today.month >= 8:
+        LOG['warnings'].append(f'Energy Institute benchmark is for {ei["year"]}: add the new '
+                               'Statistical Review with scripts/parse-ei-lng-matrix.py')
     ref = load_ref()
     for c in candidate_producers(raw, sorted(raw.get('M', {})), ref, jodi=jodi):
         LOG['warnings'].append(f'Possible new LNG producer or misclassified flow: {c}')
@@ -824,6 +974,7 @@ def main():
               file=sys.stderr)
         sys.exit(1)
     out['sourcesLatest'] = LOG['sources']
+    log_revision(out)
     OUT.write_text(json.dumps(out, separators=(',', ':'), ensure_ascii=False))
     last = out['months'][-1] if out['months'] else None
     print(f'Wrote {OUT} ({len(out["months"])} months, last {last})')
