@@ -283,7 +283,7 @@ def build(raw):
             add(node(par, 'exp'), node(rep, 'imp'), kg, 0)
 
         mirrored = set()
-        for rep, par, kg, usd in raw['X'].get(p, []):
+        for rep, par, kg, usd in raw.get('X', {}).get(p, []):
             if rep not in EXPORTERS or par == 0 or par in reported or (rep, par) in PIPE_PAIRS:
                 continue
             imp = node(par, 'imp')
