@@ -24,7 +24,8 @@ Each flow carries a flag (0 = importer, 1 = exporter mirror, 2 = annual / 12).
 Cleaning:
   - Origins outside EXPORTERS (countries with liquefaction plants) are not
     LNG producers: re-exports from import terminals (Belgium, Spain, Singapore,
-    ...) go to 'REX', confidential/unspecified origins ('Areas, nes') to 'UNK'.
+    ...) are dropped, since the first buyer already counts the cargo as an
+    import. Confidential/unspecified origins ('Areas, nes') go to 'UNK'.
   - Landlocked importers are dropped (truck LNG or pipeline gas misreported).
   - PIPE_PAIRS: pipeline gas known to be booked as LNG, dropped.
 """
@@ -303,7 +304,9 @@ def build(raw):
         flows = {}
 
         def add(e, i, kg, flag):
-            if e is None or i is None or kg is None or kg <= 0:
+            # Re-exports are dropped: the cargo is already counted as an
+            # import by the first buyer (e.g. US LNG via Belgium to Germany)
+            if e is None or e == 'REX' or i is None or kg is None or kg <= 0:
                 return
             k = (e, i)
             v, f = flows.get(k, (0.0, 0))
