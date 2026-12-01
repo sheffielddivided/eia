@@ -242,6 +242,36 @@ def load_ref():
             for r in res}
 
 
+def fix_outliers(by_month, window=6, ratio=2.5, min_excess=3e8):
+    """Scale down an importer's month when its total is > ratio x the median of
+    the surrounding months and > 2x their maximum (one-off customs bookings, e.g. the Netherlands in
+    July 2024). Scaled flows are flagged as estimates (2)."""
+    keys = list(by_month)
+    tot = {}
+    for m, flows in by_month.items():
+        for (e, i), (v, f) in flows.items():
+            tot.setdefault(i, {}).setdefault(m, 0.0)
+            tot[i][m] += v
+    for i, series in tot.items():
+        for j, m in enumerate(keys):
+            t = series.get(m, 0.0)
+            around = sorted(series[k] for k in keys[max(0, j - window):j + window + 1]
+                            if k != m and series.get(k))
+            # need months on both sides (no judgement at the series edges)
+            if len(around) < 4 or j < 2 or j > len(keys) - 3:
+                continue
+            med = around[len(around) // 2]
+            # also > 2x the largest month around it, so seasonal peaks (UK
+            # winters) are kept
+            if t > ratio * med and t > 2 * around[-1] and t - med > min_excess:
+                f_scale = med / t
+                print(f'  outlier {i} {m}: {t / 1e9:.2f} Mt -> {med / 1e9:.2f} Mt')
+                fl = by_month[m]
+                for k, (v, f) in list(fl.items()):
+                    if k[1] == i:
+                        fl[k] = (v * f_scale, 2)
+
+
 def build(raw):
     ref = load_ref()
     iso = {c: v[0] for c, v in ref.items()}
@@ -260,7 +290,7 @@ def build(raw):
         return iso[code]
 
     months = [p for p in ym_list() if p in raw.get('M', {})]
-    flows_out, meta = {}, {}
+    flows_out, meta, by_month = {}, {}, {}
     for p in months:
         # Unit value fallback for rows without weight
         uv = sorted(r[3] / r[2] for r in raw['M'][p] if r[2] and r[3] and r[1] != 0)
@@ -301,11 +331,18 @@ def build(raw):
                 add(node(par, 'exp'), node(rep, 'imp'), kg / 12 if kg else None, 2)
 
         key = f'{p[:4]}-{p[4:]}'
-        lst = sorted(([e, i, round(v / 1e6, 1), f] for (e, i), v in flows.items()
-                      if v >= 5e4), key=lambda x: -x[2])
-        flows_out[key] = lst
+        by_month[key] = flows
         meta[key] = {'importersReporting': len([r for r in reported
                                                  if r not in LANDLOCKED and r != 97])}
+
+    fix_outliers(by_month)
+    for key, flows in by_month.items():
+        lst = sorted(([e, i, round(v / 1e6, 1), f] for (e, i), (v, f) in flows.items()
+                      if v >= 5e4), key=lambda x: -x[2])
+        if not lst:
+            meta.pop(key, None)
+            continue
+        flows_out[key] = lst
         for e, i, *_ in lst:
             names.setdefault(e, None)
             names.setdefault(i, None)

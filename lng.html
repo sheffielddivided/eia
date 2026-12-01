@@ -243,7 +243,7 @@ function kpis(total, estKt, ET, IT, ms) {
   const v = conv(total);
   document.getElementById('kpis').innerHTML = `
     <div class="kpi"><div class="lbl">Registrert LNG-handel</div><div class="val">${fmt(v, dec(v))}<small>${unitLbl()}</small></div>
-      <div class="sub">${yoy == null ? '&nbsp;' : `<span class="delta ${yoy < 0 ? 'neg' : 'pos'}">${fmtPct(yoy)}</span> mot året før`}</div></div>
+      <div class="sub">${yoy == null ? '&nbsp;' : `<b>${fmtPct(yoy)}</b> mot året før`}</div></div>
     <div class="kpi"><div class="lbl">Største produsent</div><div class="val" style="font-size:1.2rem">${nm(ek)}</div>
       <div class="sub"><b>${fmt(ev / total * 100, 0)} %</b> av volumet</div></div>
     <div class="kpi"><div class="lbl">Største kjøper</div><div class="val" style="font-size:1.2rem">${nm(ik)}</div>
@@ -347,7 +347,7 @@ function csv() {
 
 function stackedBy(side, canvas, legendId, fixed) {
   const tot = new Map();
-  months.slice(-12).forEach(m => D.flows[m].forEach(f => { const k = f[side]; tot.set(k, (tot.get(k) || 0) + f[2]); }));
+  months.forEach(m => D.flows[m].forEach(f => { const k = f[side]; tot.set(k, (tot.get(k) || 0) + f[2]); }));
   let keys;
   if (fixed) keys = Object.keys(fixed);
   else keys = [...tot.entries()].filter(([k]) => k !== 'REX' && k !== 'UNK').sort((a, b) => b[1] - a[1]).slice(0, 7).map(x => x[0]);
