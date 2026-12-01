@@ -15,7 +15,10 @@ Both run daily in `update-eia-data.yml`. ncs-production copies them (`fetch_euga
 
 | File | Script | Content |
 |---|---|---|
-| `data/lng/trade.json` | `scripts/fetch-lng-trade.py` | Monthly LNG flows exporter → importer (kt) from UN Comtrade, HS 271111, from 2022. Importer-reported imports are the base; gaps are filled from exporter-reported exports (mirror) and annual imports / 12. Re-exports, confidential origins, landlocked importers and pipeline gas booked as LNG are handled as described in the script docstring |
-| `data/lng/comtrade_raw.json` | same | Raw Comtrade rows cache; the last 18 months are refetched each run |
+| `data/lng/trade.json` | `scripts/fetch-lng-trade.py` | Monthly LNG flows exporter → importer (kt) from 2022, with a source flag per flow and per-month metadata (modelled volume, missing large buyers, preliminary flag) |
+| `data/lng/comtrade_raw.json` | same | Raw UN Comtrade rows (HS 271111); the last 18 months are refetched each run |
+| `data/lng/jodi_raw.json` | same | JODI-Gas monthly LNG import/export totals per country (KTONS, TJ or million m³), from the JODI publisher API (no key) |
+
+Method: importer-reported Comtrade imports are the base; gaps are filled from exporter-reported exports (mirror), annual imports / 12, and finally JODI totals: an importer's JODI total minus what Comtrade gives is spread over origins by its recent origin mix, capped by each exporter's JODI total (matrix balancing). JODI units are converted (1 Mt = 54.4 PJ = 1.36 bcm) and calibrated per country against Comtrade. Re-exports, confidential origins, landlocked importers, pipeline gas booked as LNG and one-off customs bookings are handled as described in the script docstring.
 
 Runs weekly in `update-lng-data.yml`. Uses the `COMTRADE_PRIMARY` secret (falls back to `COMTRADE_SECONDARY` on 401/403), free keys from comtradedeveloper.un.org, if set, otherwise the slower public preview API.

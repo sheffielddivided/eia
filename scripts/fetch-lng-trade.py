@@ -19,7 +19,15 @@ How flows are put together, per month:
   3. For importers that only report annually (China from 2025, Kuwait, ...):
      the annual import by origin / 12, for origins not already covered by 2.
      Only within a year that has annual data; nothing is projected forward.
-Each flow carries a flag (0 = importer, 1 = exporter mirror, 2 = annual / 12).
+  4. JODI-Gas monthly LNG totals per country (imports IMPLNG, exports EXPLNG)
+     as control totals: where an importer's JODI total exceeds what steps 1-3
+     found, the gap is spread over origins by the importer's recent origin mix,
+     capped by each exporter's JODI total minus what is already assigned to it
+     (matrix balancing). Exporters without JODI data (Russia, Oman, PNG, ...)
+     are uncapped; what cannot be placed goes to 'UNK'. Exporter totals are
+     only used as caps, never to add volume.
+Each flow carries a flag (0 = importer, 1 = exporter mirror, 2 = annual / 12
+or outlier-corrected, 3 = modelled from JODI totals).
 
 Cleaning:
   - Origins outside EXPORTERS (countries with liquefaction plants) are not
@@ -29,8 +37,11 @@ Cleaning:
   - Landlocked importers are dropped (truck LNG or pipeline gas misreported).
   - PIPE_PAIRS: pipeline gas known to be booked as LNG, dropped.
 """
+import csv
+import io
 import json
 import os
+import zipfile
 import sys
 import time
 import urllib.error
@@ -52,6 +63,16 @@ PREVIEW_LIMIT = 500
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / 'data' / 'lng' / 'comtrade_raw.json'
 OUT = ROOT / 'data' / 'lng' / 'trade.json'
+JODI_RAW = ROOT / 'data' / 'lng' / 'jodi_raw.json'
+JODI_FILES = 'https://api.publisher.jodidata.org/web/files/gas'
+JODI_DL = 'https://www.jodidata.org/jodi-publisher/gas/{pub}/{file}'
+# Unit conversion to kt LNG: KTONS as is, TJ (GCV) / 54.4, million m3 / 1.36
+KT_PER = {'KTONS': 1.0, 'TJ': 1 / 54.4, 'M3': 1 / 1.36}
+# Calibration: JODI totals are scaled to Comtrade where both are solid
+CAL_IMP = (0.8, 1.25)       # clamp for importer factors
+CAL_EXP = (0.6, 1.25)       # clamp for exporter factors (caps only)
+COV_REF = 0.85              # share of an exporter's cargoes the importer side
+                            # catches in reference years (2022-2024)
 
 # Countries with LNG liquefaction (export) capacity, M49 codes.
 EXPORTERS = {
@@ -234,12 +255,209 @@ def update_raw(raw):
                 print(f'  FAILED annual {y} {rep}: {e}', file=sys.stderr)
 
 
+def http_bytes(url, attempt=0):
+    req = urllib.request.Request(url, headers={'User-Agent': 'lng-trade-fetch/1.0'})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return r.read()
+    except (urllib.error.URLError, TimeoutError) as e:
+        if attempt < 4:
+            time.sleep(5 * 2 ** attempt)
+            return http_bytes(url, attempt + 1)
+        raise
+
+
+def fetch_jodi():
+    """JODI-Gas world CSV -> {iso2: {IMPLNG|EXPLNG: {YYYY-MM: {unit: value}}}}."""
+    meta = json.loads(http_bytes(JODI_FILES))
+    f = next(x for x in meta['files'] if x.get('format') == 'CSV')
+    data = http_bytes(JODI_DL.format(pub=meta['publicationId'], file=f['filename']))
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    name = next(n for n in zf.namelist() if n.lower().endswith('.csv'))
+    start = f'{START[0]}-{START[1]:02d}'
+    out = {}
+    with zf.open(name) as fh:
+        for r in csv.DictReader(io.TextIOWrapper(fh, encoding='utf-8-sig')):
+            if r['FLOW_BREAKDOWN'] not in ('IMPLNG', 'EXPLNG') or r['TIME_PERIOD'] < start \
+                    or r['UNIT_MEASURE'] not in KT_PER:
+                continue
+            try:
+                v = float(r['OBS_VALUE'])
+            except ValueError:
+                continue
+            out.setdefault(r['REF_AREA'], {}).setdefault(r['FLOW_BREAKDOWN'], {}) \
+                .setdefault(r['TIME_PERIOD'], {})[r['UNIT_MEASURE']] = v
+    print(f'[JODI] publication {meta["publicationId"]}: {len(out)} countries')
+    return out
+
+
+def jodi_kg(units):
+    for u in ('KTONS', 'TJ', 'M3'):      # mass first, then energy, then volume
+        if u in units:
+            return units[u] * KT_PER[u] * 1e6
+    return None
+
+
+def balance(need, seed, caps, iters=60):
+    """Spread each importer's gap need[i] over origins by seed[i] (shares),
+    keeping each capped origin's column sum <= caps[e]. Returns {(e, i): kg}."""
+    A = {i: {e: need[i] * w for e, w in seed[i].items()} for i in need}
+    for _ in range(iters):
+        col = {}
+        for i in A:
+            for e, v in A[i].items():
+                col[e] = col.get(e, 0.0) + v
+        for e, s in col.items():
+            c = caps.get(e)
+            if c is not None and s > c * 1.0001:
+                f = c / s if s else 0.0
+                for i in A:
+                    if e in A[i]:
+                        A[i][e] *= f
+                col[e] = c
+        done = True
+        for i in A:
+            d = need[i] - sum(A[i].values())
+            if d <= need[i] * 1e-4:
+                continue
+            done = False
+            free = {e: w for e, w in seed[i].items()
+                    if caps.get(e) is None or col.get(e, 0.0) < caps[e] * 0.9999}
+            if not free:
+                A[i]['UNK'] = A[i].get('UNK', 0.0) + d
+                continue
+            tw = sum(free.values())
+            for e, w in free.items():
+                A[i][e] = A[i].get(e, 0.0) + d * w / tw
+        if done:
+            break
+    return {(e, i): v for i in A for e, v in A[i].items() if v > 0}
+
+
+def model_jodi(by_month, meta, jodi, iso2to3):
+    """Step 4: fill importer gaps from JODI totals (flag 3)."""
+    J = {}
+    for c2, flows in jodi.items():
+        c3 = iso2to3.get(c2)
+        if not c3:
+            continue
+        for fl, series in flows.items():
+            for per, units in series.items():
+                kg = jodi_kg(units)
+                if kg is not None:
+                    J.setdefault((fl, c3), {})[per] = kg
+    keys = list(by_month)
+    imp = {m: {} for m in keys}
+    self_rep = {m: {} for m in keys}
+    exp = {m: {} for m in keys}
+    for m, flows in by_month.items():
+        for (e, i), (v, f) in flows.items():
+            imp[m][i] = imp[m].get(i, 0.0) + v
+            exp[m][e] = exp[m].get(e, 0.0) + v
+            if f == 0:
+                self_rep[m][i] = self_rep[m].get(i, 0.0) + v
+
+    def clamp(x, lo_hi):
+        return min(max(x, lo_hi[0]), lo_hi[1])
+
+    # Importer factors: months where the importer reported itself (last 24)
+    k_imp = {}
+    for (fl, c), series in J.items():
+        if fl != 'IMPLNG':
+            continue
+        ms = [m for m in keys if m in series and series[m] > 0
+              and self_rep[m].get(c, 0) >= 0.9 * imp[m].get(c, 1e-9)][-24:]
+        if len(ms) >= 6:
+            k_imp[c] = clamp(sum(imp[m][c] for m in ms) / sum(series[m] for m in ms), CAL_IMP)
+    # Exporter factors: reference years, corrected for importer-side coverage
+    k_exp = {}
+    for (fl, c), series in J.items():
+        if fl != 'EXPLNG':
+            continue
+        ms = [m for m in keys if m < '2025' and m in series and series[m] > 0]
+        if len(ms) >= 12:
+            k_exp[c] = clamp(sum(exp[m].get(c, 0) for m in ms)
+                             / sum(series[m] for m in ms) / COV_REF, CAL_EXP)
+
+    for j, m in enumerate(keys):
+        flows = by_month[m]
+        need = {}
+        for (fl, c), series in J.items():
+            if fl == 'IMPLNG' and m in series:
+                g = series[m] * k_imp.get(c, 1.0) - imp[m].get(c, 0.0)
+                if g > max(2e7, 0.05 * series[m]):
+                    need[c] = g
+        if not need:
+            continue
+        caps = {}
+        for (fl, c), series in J.items():
+            if fl == 'EXPLNG' and m in series:
+                caps[c] = max(0.0, series[m] * k_exp.get(c, 1.0) - exp[m].get(c, 0.0))
+        # Seed: each importer's origin mix over the 12 months up to m
+        # (own reports, mirror and annual data; not modelled flows)
+        world = {}
+        for (e, i), (v, f) in flows.items():
+            if e != 'UNK':
+                world[e] = world.get(e, 0.0) + v
+        seed = {}
+        for c in need:
+            mix = {}
+            for mm in keys[max(0, j - 11):j + 1]:
+                for (e, i), (v, f) in by_month[mm].items():
+                    if i == c and e != 'UNK' and f != 3:
+                        mix[e] = mix.get(e, 0.0) + v
+            mix = mix or world
+            t = sum(mix.values())
+            seed[c] = {e: v / t for e, v in mix.items()} if t else {'UNK': 1.0}
+        added = 0.0
+        for (e, i), v in balance(need, seed, caps).items():
+            ov, of = flows.get((e, i), (0.0, 3))
+            flows[(e, i)] = (ov + v, 3 if ov == 0 else max(of, 1))
+            added += v
+        meta[m]['modelledKt'] = round(added / 1e6)
+    return k_imp, k_exp
+
+
+def mark_missing(by_month, meta, jodi_imp, annual_imp, min_kg=1e9, prelim_share=0.10):
+    """Per month: large buyers (median >= 1 Mt/month over the 12 months before)
+    with no own Comtrade report, no JODI total and no annual data. Their share
+    of normal volume decides whether the month is preliminary."""
+    keys = list(by_month)
+    tot, own = {}, {}
+    for m, flows in by_month.items():
+        for (e, i), (v, f) in flows.items():
+            tot.setdefault(i, {})[m] = tot.get(i, {}).get(m, 0.0) + v
+            if f == 0:
+                own.setdefault(i, set()).add(m)
+    for j, m in enumerate(keys):
+        base = keys[max(0, j - 12):j]
+        if len(base) < 6:
+            continue
+        med, miss = {}, []
+        for i, series in tot.items():
+            v = sorted(series.get(k, 0.0) for k in base)
+            md = v[len(v) // 2]
+            if md < min_kg:
+                continue
+            med[i] = md
+            covered = (m in own.get(i, ()) or m in jodi_imp.get(i, ())
+                       or m[:4] in annual_imp.get(i, ()))
+            if not covered:
+                miss.append(i)
+        share = sum(med[i] for i in miss) / sum(med.values()) if med else 0.0
+        miss.sort(key=lambda i: -med[i])
+        meta[m]['missing'] = miss
+        meta[m]['missingShare'] = round(share, 3)
+        meta[m]['prelim'] = share > prelim_share
+
+
 def load_ref():
     url = f'{BASE}/files/v1/app/reference/partnerAreas.json'
     with urllib.request.urlopen(urllib.request.Request(
             url, headers={'User-Agent': 'lng-trade-fetch/1.0'}), timeout=120) as r:
         res = json.loads(r.read())['results']
-    return {r['PartnerCode']: (r.get('PartnerCodeIsoAlpha3') or '', r['PartnerDesc'])
+    return {r['PartnerCode']: (r.get('PartnerCodeIsoAlpha3') or '', r['PartnerDesc'],
+                               r.get('PartnerCodeIsoAlpha2') or '')
             for r in res}
 
 
@@ -277,7 +495,7 @@ def fix_outliers(by_month, window=6, ratio=2.5, min_excess=3e8):
                         fl[k] = (v * f_scale, 2)
 
 
-def build(raw):
+def build(raw, jodi=None):
     ref = load_ref()
     iso = {c: v[0] for c, v in ref.items()}
     iso[TAIWAN] = 'TWN'
@@ -343,6 +561,21 @@ def build(raw):
                                                  if r not in LANDLOCKED and r != 97])}
 
     fix_outliers(by_month)
+    if jodi:
+        iso2to3 = {v[2]: v[0] for v in ref.values() if v[2] and v[0]}
+        iso2to3['TW'] = 'TWN'
+        k_imp, k_exp = model_jodi(by_month, meta, jodi, iso2to3)
+        jodi_imp = {iso2to3[c2]: set(f.get('IMPLNG', {})) for c2, f in jodi.items()
+                    if c2 in iso2to3}
+        print('  JODI factors, importers:', {k: round(v, 2) for k, v in sorted(k_imp.items())})
+        print('  JODI factors, exporters:', {k: round(v, 2) for k, v in sorted(k_exp.items())})
+    annual_imp = {}
+    for y, yd in raw.get('A', {}).items():
+        for rep_s in yd.get('by', {}):
+            c = iso.get(int(rep_s))
+            if c:
+                annual_imp.setdefault(c, set()).add(y)
+    mark_missing(by_month, meta, jodi_imp if jodi else {}, annual_imp)
     for key, flows in by_month.items():
         lst = sorted(([e, i, round(v / 1e6, 1), f] for (e, i), (v, f) in flows.items()
                       if v >= 5e4), key=lambda x: -x[2])
@@ -359,7 +592,7 @@ def build(raw):
         names[k] = ref.get(code_of.get(k), ('', k))[1]
     return {
         'updatedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-        'source': 'UN Comtrade, HS 271111 (LNG), monthly net weight',
+        'source': 'UN Comtrade, HS 271111 (LNG), monthly net weight; JODI-Gas LNG totals',
         'unit': 'kt',
         'months': list(flows_out),
         'names_en': names,
@@ -374,7 +607,14 @@ def main():
     if '--build-only' not in sys.argv:
         update_raw(raw)
         save_raw(raw)
-    out = build(raw)
+    jodi = json.loads(JODI_RAW.read_text()) if JODI_RAW.exists() else None
+    if '--build-only' not in sys.argv:
+        try:
+            jodi = fetch_jodi()
+            JODI_RAW.write_text(json.dumps(jodi, separators=(',', ':')))
+        except Exception as e:
+            print(f'  FAILED JODI (using cache): {e}', file=sys.stderr)
+    out = build(raw, jodi)
     OUT.write_text(json.dumps(out, separators=(',', ':'), ensure_ascii=False))
     last = out['months'][-1] if out['months'] else None
     print(f'Wrote {OUT} ({len(out["months"])} months, last {last})')
