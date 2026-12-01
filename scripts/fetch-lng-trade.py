@@ -263,7 +263,11 @@ def fix_outliers(by_month, window=6, ratio=2.5, min_excess=3e8):
             med = around[len(around) // 2]
             # also > 2x the largest month around it, so seasonal peaks (UK
             # winters) are kept
-            if t > ratio * med and t > 2 * around[-1] and t - med > min_excess:
+            # and > 2x the same month a year earlier (seasonal importers such
+            # as Argentina, whose winter peak may lie outside the window)
+            ly = series.get(f'{int(m[:4]) - 1}{m[4:]}', 0.0)
+            if t > ratio * med and t > 2 * around[-1] and t > 2 * ly \
+                    and t - med > min_excess:
                 f_scale = med / t
                 print(f'  outlier {i} {m}: {t / 1e9:.2f} Mt -> {med / 1e9:.2f} Mt')
                 fl = by_month[m]
