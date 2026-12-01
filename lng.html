@@ -79,7 +79,7 @@
   <div class="section-gap"></div>
   <div class="card">
     <div class="card-head"><h2>Eksport per måned etter produsentland</h2></div>
-    <p class="card-desc">Sum av alle registrerte strømmer per måned. Klikk på en søyle for å vise måneden over. Blek søyle betyr at dekningen er lav: mange importland har ennå ikke rapportert.</p>
+    <p class="card-desc">Sum av alle registrerte strømmer per måned. Klikk på en søyle for å vise måneden over. Det skraverte feltet «Foreløpig» og bleke søyler betyr at dekningen er lav: store importland har ennå ikke rapportert, så fallet er i hovedsak manglende data, ikke lavere handel.</p>
     <div class="chart-wrapper"><canvas id="cMonthly"></canvas></div>
     <div class="legend" id="lgMonthly"></div>
   </div>
@@ -103,7 +103,7 @@
     <li><b>Importlandenes tall er grunnlaget.</b> De fleste store eksportørene (Qatar, Russland, Algerie m.fl.) rapporterer ikke månedlig, og Australia og Oman holder mottakerland hemmelig. Strømmene bygges derfor fra hva hvert kjøperland oppgir å ha importert, fordelt på opprinnelsesland.</li>
     <li><b>Hull fylles i to trinn</b> (vist stiplet): For kjøperland som ikke har rapportert en måned, brukes det eksportland som rapporterer (USA, Malaysia, Indonesia, Peru m.fl.) oppgir å ha sendt dit. Kjøperland som bare rapporterer årstall (blant annet Kina fra 2025), får årstallet per opprinnelsesland delt på 12, men bare for år der årstallet finnes. Det fremskrives ingenting.</li>
     <li><b>Kjente hull:</b> Taiwan og Kina (fra 2025) rapporterer bare årstall, som kommer med over ett års forsinkelse. Inntil årstallet finnes, fanges de bare opp via eksportland som rapporterer, så de er sterkt undervurdert i de siste månedene. Laster fra Qatar og Australia til land som ikke rapporterer, mangler helt. Totalen ligger derfor under bransjetall (GIIGNL/IGU, rundt 430 Mt i 2025).</li>
-    <li><b>Rensing:</b> Bare land med flytende-gass-anlegg regnes som produsenter. Annen opprinnelse er re-eksport fra importterminaler (f.eks. Belgia, Spania, Singapore) og vises som «Re-eksport», mens hemmeligholdt opprinnelse vises som «Ukjent opprinnelse». Land uten kyst er holdt utenfor, og kjente tilfeller av rørgass ført som LNG er fjernet (Israel→Egypt/Jordan, Mozambique→Sør-Afrika, Algerie→Tunisia, USA→Mexico).</li>
+    <li><b>Rensing:</b> Bare land med flytende-gass-anlegg regnes som produsenter. Annen opprinnelse er re-eksport fra importterminaler (f.eks. Belgia, Spania, Singapore). Den holdes utenfor, fordi lasten allerede er telt som import hos første kjøper. Hemmeligholdt opprinnelse vises som «Ukjent opprinnelse». Land uten kyst er holdt utenfor, og kjente tilfeller av rørgass ført som LNG er fjernet (Israel→Egypt/Jordan, Mozambique→Sør-Afrika, Algerie→Tunisia, USA→Mexico).</li>
     <li>Omregning: 1 Mt LNG ≈ 1,36 mrd. m³ naturgass (Energy Institute).</li>
   </ul>
 </footer>
@@ -165,6 +165,7 @@ loadPage('data/lng/trade.json', (data) => {
   render(); renderMonthly();
 });
 
+const COV_OK = 0.85;
 const monthTotal = (m) => sum((D.flows[m] || []).map(f => f[2]));
 // Coverage: month total vs the median of the 12 months before it
 function coverage(m) {
@@ -174,9 +175,28 @@ function coverage(m) {
   return monthTotal(m) / prev[Math.floor(prev.length / 2)];
 }
 function defaultMonth() {
-  for (let i = months.length - 1; i >= 0; i--) if (coverage(months[i]) >= 0.85) return months[i];
+  for (let i = months.length - 1; i >= 0; i--) if (coverage(months[i]) >= COV_OK) return months[i];
   return months[months.length - 1];
 }
+// Large buyers (>= 0.5 Mt/month normally) whose volume in the period is under
+// half their median of the 12 months before it
+function missingBuyers(ms) {
+  const i0 = months.indexOf(ms[0]);
+  const base = months.slice(Math.max(0, i0 - 12), i0);
+  if (base.length < 6) return [];
+  const byBuyer = (m) => { const t = new Map(); (D.flows[m] || []).forEach(f => t.set(f[1], (t.get(f[1]) || 0) + f[2])); return t; };
+  const baseMaps = base.map(byBuyer), cur = ms.map(byBuyer);
+  const keys = new Set(baseMaps.flatMap(t => [...t.keys()]));
+  const out = [];
+  keys.forEach(k => {
+    const v = baseMaps.map(t => t.get(k) || 0).sort((a, b) => a - b);
+    const med = v[Math.floor(v.length / 2)];
+    const now = sum(cur.map(t => t.get(k) || 0)) / ms.length;
+    if (med >= 500 && now < med / 2) out.push([k, med]);
+  });
+  return out.sort((a, b) => b[1] - a[1]).map(([k]) => nm(k));
+}
+
 function step(d) {
   const i = months.indexOf(state.m) + d;
   if (i >= 0 && i < months.length) { state.m = months[i]; render(); }
@@ -224,8 +244,11 @@ function render() {
   document.getElementById('sankeyTitle').textContent = `Fra produsent til kjøper, ${per}`;
   document.getElementById('sankeyDesc').textContent = `Bredden på hver strøm er volumet i ${unitLbl()}. Pek på en strøm eller et land for detaljer. EU-landene er slått sammen til én kjøper, og land under ${fmt(conv(MIN_KT), state.unit === 'mt' ? 0 : 2)} ${unitLbl()} i perioden er slått sammen til «Andre» på begge sider.`;
   const cov = Math.min(...ms.map(coverage));
-  document.getElementById('sankeyWarn').textContent = cov < 0.85
-    ? `Merk: ${per} er foreløpig. Registrert volum er ${fmt(cov * 100, 0)} % av normalt nivå fordi flere importland ennå ikke har rapportert.` : '';
+  const miss = missingBuyers(ms);
+  document.getElementById('sankeyWarn').textContent = cov < COV_OK
+    ? `Merk: ${per} er foreløpig. Registrert volum er ${fmt(cov * 100, 0)} % av normalt nivå fordi flere importland ennå ikke har rapportert` +
+      (miss.length ? `. Mangler helt eller delvis: ${miss.join(', ')}.` : '.')
+    : miss.length ? `Mangler helt eller delvis: ${miss.join(', ')}.` : '';
 
   kpis(total, estKt, E.totals, I.totals, ms);
   drawSankey(links, E.totals, I.totals);
@@ -237,12 +260,14 @@ function kpis(total, estKt, ET, IT, ms) {
   const [ek, ev] = top(ET, ['REX', 'UNK']), [ik, iv] = top(IT, []);
   // Same period one year earlier
   const prevMs = ms.map(m => `${+m.slice(0, 4) - 1}${m.slice(4)}`);
-  const prevTot = prevMs.every(m => D.flows[m]) ? sum(prevMs.map(monthTotal)) : null;
+  const complete = (list) => list.every(m => D.flows[m] && coverage(m) >= COV_OK);
+  const prelim = !complete(ms);
+  const prevTot = !prelim && complete(prevMs) ? sum(prevMs.map(monthTotal)) : null;
   const yoy = prevTot ? (total / prevTot - 1) * 100 : null;
   const v = conv(total);
   document.getElementById('kpis').innerHTML = `
     <div class="kpi"><div class="lbl">Registrert LNG-handel</div><div class="val">${fmt(v, dec(v))}<small>${unitLbl()}</small></div>
-      <div class="sub">${yoy == null ? '&nbsp;' : `<b>${fmtPct(yoy)}</b> mot året før`}</div></div>
+      <div class="sub">${prelim ? 'foreløpig, ikke sammenlignbar' : yoy == null ? '&nbsp;' : `<b>${fmtPct(yoy)}</b> mot året før`}</div></div>
     <div class="kpi"><div class="lbl">Største produsent</div><div class="val" style="font-size:1.2rem">${nm(ek)}</div>
       <div class="sub"><b>${fmt(ev / total * 100, 0)} %</b> av volumet</div></div>
     <div class="kpi"><div class="lbl">Største kjøper</div><div class="val" style="font-size:1.2rem">${nm(ik)}</div>
@@ -355,9 +380,15 @@ function stackedBy(side, canvas, legendId, fixed) {
     .concat([{ key: OTHER, label: 'Andre', color: PAL.gray }]);
   const ks = new Set(keys);
   const val = (s) => months.map(m => conv(sum(D.flows[m].filter(f => s.key === OTHER ? !ks.has(f[side]) : f[side] === s.key).map(f => f[2]))));
-  const est = months.map(m => coverage(m) < 0.85);
+  const est = months.map(m => coverage(m) < COV_OK);
+  let first = months.length;
+  while (first > 0 && est[first - 1]) first--;
+  const annotations = first < months.length ? { prelim: {
+    type: 'box', xMin: first - 0.5, xMax: months.length - 0.5, backgroundColor: 'rgba(210,153,34,.07)', borderWidth: 0,
+    label: { display: true, content: 'Foreløpig', position: { x: 'center', y: 'start' }, color: '#d29922', font: { size: 11, weight: '500' } },
+  } } : {};
   const ch = stackedBars(canvas, months.map(ymLabel), series, val, {
-    est, unit: unitLbl(), dec: 2, yTitle: unitLbl(),
+    est, annotations, unit: unitLbl(), dec: 2, yTitle: unitLbl(),
     title: (it) => ymLong(months[it[0].dataIndex]) + (est[it[0].dataIndex] ? ' (foreløpig)' : ''),
     footer: (it) => `Totalt: ${fmt(conv(monthTotal(months[it[0].dataIndex])), 2)} ${unitLbl()}`,
   });
