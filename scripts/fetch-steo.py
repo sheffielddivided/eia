@@ -69,8 +69,9 @@ def fetch(freq, start, attempt=0):
             with urllib.request.urlopen(url, timeout=120) as r:
                 page = json.loads(r.read())['response']
         except Exception as e:
-            if attempt < 3:
-                wait = 2 ** (attempt + 1)
+            if attempt < 5:
+                # 15s, 30s, 1m, 2m, 4m: EIA gateway timeouts can last several minutes
+                wait = 15 * 2 ** attempt
                 print(f'  Retry {attempt + 1} ({freq}) after {wait}s: {e}')
                 time.sleep(wait)
                 return fetch(freq, start, attempt + 1)
